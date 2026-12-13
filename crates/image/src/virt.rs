@@ -77,7 +77,7 @@ pub fn blank_disc(media: &str, path: &Path) -> io::Result<SimDisc> {
 
 /// One virtual drive per spec, named VIRT0, VIRT1, ...
 pub struct VirtualPlatform {
-    drives: Vec<(DriveId, SimDisc)>,
+    drives: Vec<(DriveId, std::sync::Arc<std::sync::Mutex<SimDisc>>)>,
 }
 
 impl VirtualPlatform {
@@ -88,7 +88,8 @@ impl VirtualPlatform {
                 VirtualSpec::Rom(p) => (rom_disc(p)?, p),
                 VirtualSpec::Blank { media, path } => (blank_disc(media, path)?, path),
             };
-            drives.push((DriveId { name: format!("VIRT{i}"), path: path.display().to_string() }, disc));
+            let id = DriveId { name: format!("VIRT{i}"), path: path.display().to_string() };
+            drives.push((id, std::sync::Arc::new(std::sync::Mutex::new(disc))));
         }
         Ok(Self { drives })
     }
@@ -104,7 +105,10 @@ impl Platform for VirtualPlatform {
             self.drives.iter().find(|(d, _)| d == id).ok_or_else(|| TransportError::NotFound(id.name.clone()))?;
         let mut spec = MockSpec::bd_writer(None);
         spec.product = "VIRTUAL".into();
-        Ok(SimDrive::new(spec, Some(disc.clone())))
+        let state = disc.lock().map_err(|_| TransportError::NotFound(id.name.clone()))?.clone();
+        let mut d = SimDrive::new(spec, Some(state));
+        d.keep = Some(disc.clone());
+        Ok(d)
     }
 }
 

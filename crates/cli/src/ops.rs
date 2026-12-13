@@ -175,6 +175,8 @@ struct Input {
     src: Box<dyn burno_core::burn::Source>,
     label: Option<String>,
     summary: Option<String>,
+    /// Session start the image was built for (multisession).
+    start: Option<u32>,
 }
 
 fn is_image(p: &Path) -> bool {
@@ -184,20 +186,32 @@ fn is_image(p: &Path) -> bool {
             .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "iso" | "img" | "udf"))
 }
 
+/// Earlier session to carry forward: (tree, label, absolute start of the new session).
+type Prev = (burno_fs::Dir, String, u32);
+
 fn build_tree(
     paths: &[std::path::PathBuf],
     a: &crate::FsArgs,
+    prev: Option<Prev>,
+    appendable: bool,
 ) -> Result<burno_fs::IsoImage, Box<dyn std::error::Error>> {
-    let mut root = burno_fs::Dir::new();
+    let mut new = burno_fs::Dir::new();
     let single_dir = paths.len() == 1 && paths[0].is_dir() && !a.keep_folder;
     if single_dir {
-        root.add_contents(&paths[0])?;
+        new.add_contents(&paths[0])?;
     } else {
         for p in paths {
-            root.add_path(p)?;
+            new.add_path(p)?;
         }
     }
-    let label = a.label.clone().unwrap_or_else(|| {
+    let (root, prev_label, start) = match prev {
+        Some((mut old, label, start)) => {
+            old.overlay(new);
+            (old, Some(label), start)
+        }
+        None => (new, None, 0),
+    };
+    let label = a.label.clone().or(prev_label).unwrap_or_else(|| {
         if single_dir {
             paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "BURNO".into())
         } else {
@@ -212,28 +226,49 @@ fn build_tree(
         }),
         efi: a.efi.clone(),
     });
-    let o = burno_fs::IsoOptions { volume_id: label, joliet: !a.no_joliet, boot, ..Default::default() };
+    let udf = match &a.udf {
+        Some(r) => {
+            Some(burno_fs::UdfRev::parse(r).ok_or_else(|| format!("unknown UDF revision {r:?} (1.02 or 2.01)"))?)
+        }
+        None if start == 0 && !appendable && root.largest_file() >= 0xFFFF_F800 => Some(burno_fs::UdfRev::V102),
+        None => None,
+    };
+    let o = burno_fs::IsoOptions {
+        volume_id: label,
+        joliet: !a.no_joliet,
+        boot,
+        udf,
+        start_lba: start,
+        ..Default::default()
+    };
     Ok(burno_fs::iso9660::build(&root, &o)?)
 }
 
-fn input(paths: &[std::path::PathBuf], a: &crate::FsArgs) -> Result<Input, Box<dyn std::error::Error>> {
+fn input(
+    paths: &[std::path::PathBuf],
+    a: &crate::FsArgs,
+    prev: Option<Prev>,
+    appendable: bool,
+) -> Result<Input, Box<dyn std::error::Error>> {
     if paths.len() == 1 && is_image(&paths[0]) {
         let iso = burno_image::Iso::open(&paths[0])?;
         let label = iso.label.clone();
-        return Ok(Input { src: Box::new(iso), label, summary: None });
+        return Ok(Input { src: Box::new(iso), label, summary: None, start: None });
     }
-    let img = build_tree(paths, a)?;
-    let summary = format!(
-        "{} files, {} folders, ISO 9660 + {}",
-        img.files,
-        img.dirs - 1,
-        if a.no_joliet { "no Joliet" } else { "Joliet" }
-    );
-    Ok(Input { label: Some(img.volume_id.clone()), summary: Some(summary), src: Box::new(img) })
+    let img = build_tree(paths, a, prev, appendable)?;
+    let fs = match (a.no_joliet, img.has_udf) {
+        (false, true) => "ISO 9660 + Joliet + UDF",
+        (false, false) => "ISO 9660 + Joliet",
+        (true, true) => "ISO 9660 + UDF",
+        (true, false) => "ISO 9660",
+    };
+    let summary = format!("{} files, {} folders, {fs}", img.files, img.dirs - 1);
+    let start = (img.start_lba > 0).then_some(img.start_lba);
+    Ok(Input { label: Some(img.volume_id.clone()), summary: Some(summary), start, src: Box::new(img) })
 }
 
 pub fn mkiso(path: &Path, paths: &[std::path::PathBuf], a: &crate::FsArgs, out: &mut dyn Write) -> Res {
-    let img = build_tree(paths, a)?;
+    let img = build_tree(paths, a, None, false)?;
     let mut f = BufWriter::with_capacity(1 << 20, File::create(path)?);
     let n = img.write_to(&mut f)?;
     f.flush()?;
@@ -250,8 +285,31 @@ pub fn burn<T: ScsiTransport + 'static>(
     dry_run: bool,
     out: &mut dyn Write,
 ) -> Res {
-    let src = input(paths, fs)?;
+    let files = !(paths.len() == 1 && is_image(&paths[0]));
+    if files && fs.udf.is_some() && !o.finalize {
+        return Err(
+            "UDF cannot be added to a multisession disc (needs a VAT); leave out --udf or --multisession".into()
+        );
+    }
+    let mut prev = None;
+    if files && !fs.no_import {
+        if let Some(s) = d.last_session_start()? {
+            let nwa = d.next_writable()?.ok_or_else(|| MmcError::Invalid("disc is full or closed".into()))?;
+            let (tree, label) = burno_fs::reader::import(&mut d.reader(), s).map_err(|e| {
+                format!("cannot read the previous session at LBA {s} ({e}); use --no-import to burn without its files")
+            })?;
+            let (n, _, _) = tree.stats();
+            writeln!(out, "Import     {n} files from the session at LBA {s}; new session at LBA {nwa}")?;
+            prev = Some((tree, label, nwa));
+        }
+    }
+    let src = input(paths, fs, prev, !o.finalize)?;
     let plan = d.plan_burn(src.src.len_bytes(), &o)?;
+    if let Some(s) = src.start {
+        if s != plan.start {
+            return Err(format!("session was built for LBA {s} but the drive will write at {}", plan.start).into());
+        }
+    }
     writeln!(
         out,
         "Plan       {:?}: {} blocks ({} written) at LBA {}, {} free on {}",

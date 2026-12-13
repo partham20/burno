@@ -13,6 +13,7 @@
 
 use crate::time::DateTime;
 use crate::tree::{Content, Dir, FileEntry, Node};
+use crate::udf::{self, UdfRev};
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, Read};
 use std::sync::Arc;
@@ -49,6 +50,10 @@ pub struct IsoOptions {
     pub now: DateTime,
     pub application: String,
     pub publisher: String,
+    /// Add a UDF bridge (ISO 9660 + UDF in one image).
+    pub udf: Option<UdfRev>,
+    /// Absolute sector where this session starts (multisession); all addresses are offset by it.
+    pub start_lba: u32,
 }
 
 impl Default for IsoOptions {
@@ -60,6 +65,8 @@ impl Default for IsoOptions {
             now: DateTime::now(),
             application: "BURNO".into(),
             publisher: String::new(),
+            udf: None,
+            start_lba: 0,
         }
     }
 }
@@ -83,7 +90,11 @@ impl Seg {
 #[derive(Debug, Clone)]
 pub struct IsoImage {
     segs: Arc<Vec<Seg>>,
+    /// Image length in sectors (from `start_lba`).
     pub sectors: u32,
+    /// Absolute sector the image must be written at (session start; 0 for a new disc).
+    pub start_lba: u32,
+    pub has_udf: bool,
     pub files: usize,
     pub dirs: usize,
     pub volume_id: String,
@@ -147,6 +158,9 @@ impl Read for SegReader {
                                 Box::new(io::BufReader::with_capacity(1 << 20, std::fs::File::open(p)?))
                             }
                             Content::Mem(m) => Box::new(io::Cursor::new(m.as_ref().clone())),
+                            Content::Existing(_) => {
+                                return Err(io::Error::other("file from an earlier session in the data stream"))
+                            }
                         });
                     }
                     let want = (*size - self.pos).min(buf.len() as u64) as usize;
@@ -154,7 +168,7 @@ impl Read for SegReader {
                     if n == 0 {
                         let what = match content {
                             Content::Host(p) => p.display().to_string(),
-                            Content::Mem(_) => "in-memory file".into(),
+                            Content::Mem(_) | Content::Existing(_) => "in-memory file".into(),
                         };
                         return Err(io::Error::new(
                             io::ErrorKind::UnexpectedEof,
@@ -419,7 +433,10 @@ fn namespace(dirs: &[FDir], files: &[FFile], joliet: bool) -> Ns {
             let mut recs = vec![vec![0u8; 34], vec![0u8; 34]];
             for (ident, c) in &idents[id] {
                 let n = match c {
-                    Child::File(f) => extents(files[*f].entry.size),
+                    Child::File(f) => match &files[*f].entry.content {
+                        Content::Existing(x) => x.len().max(1) as u64,
+                        _ => extents(files[*f].entry.size),
+                    },
                     Child::Dir(_) => 1,
                 };
                 for _ in 0..n {
@@ -473,6 +490,15 @@ fn dir_extent(ns: &Ns, dirs: &[FDir], files: &[FFile], id: usize) -> Vec<u8> {
     for (ident, c) in &ns.idents[id] {
         match *c {
             Child::Dir(cid) => recs.push(dir_record(ns.dir_lba[cid], ns.dir_size[cid], 2, date(dirs[cid].dir), ident)),
+            Child::File(f) if matches!(files[f].entry.content, Content::Existing(_)) => {
+                let ff = &files[f];
+                let Content::Existing(x) = &ff.entry.content else { unreachable!() };
+                let x: &[(u32, u32)] = if x.is_empty() { &[(0, 0)] } else { x };
+                for (k, &(lba, len)) in x.iter().enumerate() {
+                    let flags = if k + 1 < x.len() { 0x80 } else { 0 };
+                    recs.push(dir_record(lba, len, flags, ff.entry.mtime.dir_bytes(), ident));
+                }
+            }
             Child::File(f) => {
                 let ff = &files[f];
                 let n = extents(ff.entry.size);
@@ -575,11 +601,12 @@ fn read_content(e: &FileEntry) -> io::Result<Vec<u8>> {
     match &e.content {
         Content::Mem(m) => Ok(m.as_ref().clone()),
         Content::Host(p) => std::fs::read(p),
+        Content::Existing(_) => Err(bad("file is on the disc already")),
     }
 }
 
 /// Isolinux boot info table: PVD LBA, boot file LBA, length, checksum of 32-bit words from offset 64.
-pub fn patch_boot_info(img: &mut [u8], lba: u32) {
+pub fn patch_boot_info(img: &mut [u8], pvd: u32, lba: u32) {
     if img.len() < 64 {
         return;
     }
@@ -589,7 +616,7 @@ pub fn patch_boot_info(img: &mut [u8], lba: u32) {
         x[..w.len()].copy_from_slice(w);
         s.wrapping_add(u32::from_le_bytes(x))
     });
-    img[8..12].copy_from_slice(&16u32.to_le_bytes());
+    img[8..12].copy_from_slice(&pvd.to_le_bytes());
     img[12..16].copy_from_slice(&lba.to_le_bytes());
     img[16..20].copy_from_slice(&len.to_le_bytes());
     img[20..24].copy_from_slice(&sum.to_le_bytes());
@@ -607,6 +634,16 @@ pub fn build(root: &Dir, opts: &IsoOptions) -> io::Result<IsoImage> {
     if opts.joliet {
         nss.push(namespace(&dirs, &files, true));
     }
+    let base = opts.start_lba;
+    let has_existing = files.iter().any(|f| matches!(f.entry.content, Content::Existing(_)));
+    if opts.udf.is_some() {
+        if base != 0 || has_existing {
+            return Err(bad("UDF cannot be added to a multisession disc (needs a VAT); use ISO 9660 + Joliet"));
+        }
+        if let Some(f) = files.iter().find(|f| udf::too_many_extents(f.entry.size)) {
+            return Err(bad(format!("{}: too large for one UDF file entry", f.path)));
+        }
+    }
     let boot = opts.boot.as_ref().filter(|b| b.bios.is_some() || b.efi.is_some());
     let find = |path: &str| -> io::Result<usize> {
         let p = path.trim_start_matches('/');
@@ -618,18 +655,41 @@ pub fn build(root: &Dir, opts: &IsoOptions) -> io::Result<IsoImage> {
     let bios_file = boot.and_then(|b| b.bios.as_ref()).map(|b| find(&b.image)).transpose()?;
     let efi_file = boot.and_then(|b| b.efi.as_ref()).map(|e| find(e)).transpose()?;
 
-    // Allocation.
-    let mut lba = 17u32;
-    let br = boot.map(|_| {
-        lba += 1;
-        lba - 1
-    });
-    let svd = opts.joliet.then(|| {
-        lba += 1;
-        lba - 1
-    });
-    let term = lba;
-    lba += 1;
+    // Allocation (absolute sectors; the image itself starts at `base`).
+    let mut lba = base + 17;
+    let mut next = |n: u32| {
+        lba += n;
+        lba - n
+    };
+    let br = boot.map(|_| next(1));
+    let svd = opts.joliet.then(|| next(1));
+    let term = next(1);
+    let vrs_at = opts.udf.map(|_| next(3));
+    // UDF: VDS/LVID/AVDP at fixed places, partition from PART_START.
+    let udf_dirs: Vec<udf::UDir>;
+    let udf_plan = if opts.udf.is_some() {
+        udf_dirs = dirs
+            .iter()
+            .map(|d| udf::UDir {
+                parent: d.parent,
+                mtime: d.dir.mtime,
+                children: d
+                    .children
+                    .iter()
+                    .map(|(n, c)| match *c {
+                        Child::Dir(i) => (n.to_string(), true, i),
+                        Child::File(i) => (n.to_string(), false, i),
+                    })
+                    .collect(),
+            })
+            .collect();
+        let p = udf::plan(&udf_dirs, files.len(), base);
+        lba = p.end;
+        Some(p)
+    } else {
+        udf_dirs = Vec::new();
+        None
+    };
     let catalog = boot.map(|_| {
         lba += 1;
         lba - 1
@@ -648,19 +708,27 @@ pub fn build(root: &Dir, opts: &IsoOptions) -> io::Result<IsoImage> {
     }
     let meta_end = lba;
     for f in &mut files {
+        if let Content::Existing(x) = &f.entry.content {
+            f.lba = x.first().map_or(0, |e| e.0);
+            continue;
+        }
         f.lba = lba;
         let s = sectors(f.entry.size) as u64;
         lba = u32::try_from(lba as u64 + s).map_err(|_| bad("image larger than 8 TiB"))?;
     }
-    let total = lba;
+    let udf_last = udf_plan.as_ref().map(|_| {
+        lba += 1;
+        lba - 1
+    });
+    let end = lba;
 
     // Metadata.
-    let mut meta = vec![0u8; meta_end as usize * SECTOR];
+    let mut meta = vec![0u8; (meta_end - base) as usize * SECTOR];
     let put = |meta: &mut Vec<u8>, at: u32, b: &[u8]| {
-        let o = at as usize * SECTOR;
+        let o = (at - base) as usize * SECTOR;
         meta[o..o + b.len()].copy_from_slice(b);
     };
-    put(&mut meta, 16, &volume_descriptor(&nss[0], &dirs, total, opts));
+    put(&mut meta, base + 16, &volume_descriptor(&nss[0], &dirs, end, opts));
     if let (Some(at), Some(cat)) = (br, catalog) {
         let mut b = vec![0u8; SECTOR];
         b[1..6].copy_from_slice(b"CD001");
@@ -670,7 +738,7 @@ pub fn build(root: &Dir, opts: &IsoOptions) -> io::Result<IsoImage> {
         put(&mut meta, at, &b);
     }
     if let Some(at) = svd {
-        put(&mut meta, at, &volume_descriptor(&nss[1], &dirs, total, opts));
+        put(&mut meta, at, &volume_descriptor(&nss[1], &dirs, end, opts));
     }
     let mut t = vec![0u8; SECTOR];
     t[0] = 255;
@@ -689,10 +757,34 @@ pub fn build(root: &Dir, opts: &IsoOptions) -> io::Result<IsoImage> {
             put(&mut meta, ns.dir_lba[id], &dir_extent(ns, &dirs, &files, id));
         }
     }
+    let mut tail = None;
+    if let (Some(rev), Some(p), Some(at), Some(last)) = (opts.udf, &udf_plan, vrs_at, udf_last) {
+        for (i, s) in udf::vrs(rev).iter().enumerate() {
+            put(&mut meta, at + i as u32, s);
+        }
+        let ufiles: Vec<udf::UFile> =
+            files.iter().map(|f| udf::UFile { lba: f.lba, size: f.entry.size, mtime: f.entry.mtime }).collect();
+        let v = udf::Volume { rev, label: &opts.volume_id, now: opts.now, base, last };
+        for (at, b) in udf::generate(&v, &udf_dirs, &ufiles, p) {
+            if at == last {
+                let mut s = b;
+                s.resize(SECTOR, 0);
+                tail = Some(s);
+            } else {
+                put(&mut meta, at, &b);
+            }
+        }
+    }
 
     let mut segs = vec![Seg::Bytes(Arc::new(meta))];
     let info_table = boot.and_then(|b| b.bios.as_ref()).is_some_and(|b| b.info_table);
     for (i, f) in files.iter().enumerate() {
+        if matches!(f.entry.content, Content::Existing(_)) {
+            if Some(i) == bios_file && info_table {
+                return Err(bad("boot info table cannot be patched into a file from an earlier session"));
+            }
+            continue;
+        }
         let padded = sectors(f.entry.size) as u64 * SECTOR as u64;
         if info_table && Some(i) == bios_file {
             if f.entry.size > MAX_PATCHED_BOOT {
@@ -702,16 +794,21 @@ pub fn build(root: &Dir, opts: &IsoOptions) -> io::Result<IsoImage> {
             if b.len() as u64 != f.entry.size {
                 return Err(bad("boot image changed size"));
             }
-            patch_boot_info(&mut b, f.lba);
+            patch_boot_info(&mut b, base + 16, f.lba);
             b.resize(padded as usize, 0);
             segs.push(Seg::Bytes(Arc::new(b)));
         } else if padded > 0 {
             segs.push(Seg::File { content: f.entry.content.clone(), size: f.entry.size, padded });
         }
     }
+    if let Some(t) = tail {
+        segs.push(Seg::Bytes(Arc::new(t)));
+    }
     Ok(IsoImage {
         segs: Arc::new(segs),
-        sectors: total,
+        sectors: end - base,
+        start_lba: base,
+        has_udf: opts.udf.is_some(),
         files: files.len(),
         dirs: dirs.len(),
         volume_id: d_chars(&opts.volume_id, 32),
@@ -767,7 +864,7 @@ mod tests {
     #[test]
     fn boot_info_table() {
         let mut img: Vec<u8> = (0..2048u32).map(|i| i as u8).collect();
-        patch_boot_info(&mut img, 33);
+        patch_boot_info(&mut img, 16, 33);
         assert_eq!(u32::from_le_bytes(img[8..12].try_into().unwrap()), 16);
         assert_eq!(u32::from_le_bytes(img[12..16].try_into().unwrap()), 33);
         assert_eq!(u32::from_le_bytes(img[16..20].try_into().unwrap()), 2048);

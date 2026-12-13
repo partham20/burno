@@ -13,6 +13,8 @@ pub enum Content {
     Host(PathBuf),
     /// Bytes held in memory (generated files, tests).
     Mem(Arc<Vec<u8>>),
+    /// Already on the disc (earlier session): absolute (lba, length) extents.
+    Existing(Vec<(u32, u32)>),
 }
 
 #[derive(Debug, Clone)]
@@ -110,6 +112,36 @@ impl Dir {
         let (dir, name) = self.parent_mut(path)?;
         let size = data.len() as u64;
         dir.insert(&name, Node::File(FileEntry { content: Content::Mem(Arc::new(data)), size, mtime }))
+    }
+
+    /// Size of the largest file below this folder.
+    pub fn largest_file(&self) -> u64 {
+        self.entries
+            .values()
+            .map(|n| match n {
+                Node::File(f) => f.size,
+                Node::Dir(d) => d.largest_file(),
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Insert `node` at a '/'-separated path, creating folders.
+    pub fn insert_path(&mut self, path: &str, node: Node) -> io::Result<()> {
+        let (dir, name) = self.parent_mut(path)?;
+        dir.insert(&name, node)
+    }
+
+    /// Lay `other` over this tree: folders merge, a file in `other` replaces what is here.
+    pub fn overlay(&mut self, other: Dir) {
+        for (n, c) in other.entries {
+            match (self.entries.get_mut(&n), c) {
+                (Some(Node::Dir(a)), Node::Dir(b)) => a.overlay(b),
+                (_, c) => {
+                    self.entries.insert(n, c);
+                }
+            }
+        }
     }
 
     fn parent_mut(&mut self, path: &str) -> io::Result<(&mut Dir, String)> {
