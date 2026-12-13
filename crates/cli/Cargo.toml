@@ -13,6 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 burno-core.workspace = true
+burno-image.workspace = true
+ctrlc = "3"
 log.workspace = true
 clap = { version = "4", features = ["derive"] }
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }

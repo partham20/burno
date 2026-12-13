@@ -16,6 +16,8 @@ pub mod op {
     pub const MODE_SENSE_10: u8 = 0x5A;
     pub const GET_PERFORMANCE: u8 = 0xAC;
     pub const READ_10: u8 = 0x28;
+    pub const SET_CD_SPEED: u8 = 0xBB;
+    pub const SET_STREAMING: u8 = 0xB6;
     pub const READ_12: u8 = 0xA8;
     pub const READ_DISC_STRUCTURE: u8 = 0xAD;
 }
@@ -159,6 +161,31 @@ pub fn read12(lba: u32, blocks: u32, streaming: bool) -> [u8; 12] {
     let l = lba.to_be_bytes();
     let n = blocks.to_be_bytes();
     [op::READ_12, 0, l[0], l[1], l[2], l[3], n[0], n[1], n[2], n[3], (streaming as u8) << 7, 0]
+}
+
+/// SET CD SPEED. kB/s; FFFFh = maximum. Rotation control 0 (CLV).
+pub fn set_cd_speed(read_kbps: u16, write_kbps: u16) -> [u8; 12] {
+    let r = read_kbps.to_be_bytes();
+    let w = write_kbps.to_be_bytes();
+    [op::SET_CD_SPEED, 0, r[0], r[1], w[0], w[1], 0, 0, 0, 0, 0, 0]
+}
+
+/// SET STREAMING, type 0 (performance descriptor, 28 bytes data-out).
+pub fn set_streaming(len: u16) -> [u8; 12] {
+    let l = len.to_be_bytes();
+    [op::SET_STREAMING, 0, 0, 0, 0, 0, 0, 0, 0, l[0], l[1], 0]
+}
+
+/// Performance descriptor for SET STREAMING. Sizes in kB per `ms` (1000 → kB/s).
+pub fn performance_descriptor(restore: bool, exact: bool, end_lba: u32, read_kbps: u32, write_kbps: u32) -> [u8; 28] {
+    let mut d = [0u8; 28];
+    d[0] = ((exact as u8) << 1) | restore as u8;
+    d[8..12].copy_from_slice(&end_lba.to_be_bytes());
+    d[12..16].copy_from_slice(&read_kbps.to_be_bytes());
+    d[16..20].copy_from_slice(&1000u32.to_be_bytes());
+    d[20..24].copy_from_slice(&write_kbps.to_be_bytes());
+    d[24..28].copy_from_slice(&1000u32.to_be_bytes());
+    d
 }
 
 #[cfg(test)]
