@@ -250,6 +250,14 @@ impl SimDisc {
         d
     }
 
+    /// The same random-access disc, never formatted (fresh DVD+RW / BD-RE out of the box).
+    pub fn unformatted(mut self) -> Self {
+        if self.random {
+            self.unformatted = true;
+        }
+        self
+    }
+
     /// Last track (invisible / incomplete) if the disc is still writable.
     pub fn open_track(&self) -> Option<&SimTrack> {
         self.tracks.last().filter(|t| !t.closed && !self.finalized && !self.random)
@@ -406,7 +414,10 @@ impl SimDisc {
                 if self.unformatted { CapacityKind::Unformatted } else { CapacityKind::Formatted },
                 vec![d(self.capacity, 0x30, 393_216), d(12_219_392, 0x31, 0)],
             ),
-            0x13 | 0x14 => (CapacityKind::Unformatted, vec![d(self.capacity, 0x10, 16), d(self.capacity, 0x15, 16)]),
+            0x13 | 0x14 => (
+                if self.profile == 0x13 { CapacityKind::Formatted } else { CapacityKind::Unformatted },
+                vec![d(self.capacity, 0x10, 16), d(self.capacity, 0x15, 16)],
+            ),
             0x0A => (CapacityKind::Unformatted, Vec::new()),
             0x08 | 0x10 | 0x40 => (CapacityKind::Formatted, Vec::new()),
             _ if self.status() == DiscStatus::Empty => (CapacityKind::Unformatted, Vec::new()),
@@ -488,8 +499,10 @@ pub struct SimDrive {
     pub pending: u32,
     /// Blocks "written" in test (simulation) mode past the real NWA; nothing reaches the disc.
     pub test_off: u32,
-    /// TEST UNIT READY polls that still answer 04/07 after an IMMED long operation.
+    /// TEST UNIT READY polls that still answer NOT READY 04/`busy_ascq` after an IMMED long operation.
     pub busy: u8,
+    pub busy_total: u8,
+    pub busy_ascq: u8,
     /// Number of SEND OPC commands accepted.
     pub opc_count: u32,
     /// Cue sheet from SEND CUE SHEET (CD SAO) and the next LBA the host must write.
@@ -569,6 +582,8 @@ impl SimDrive {
             pending: 0,
             test_off: 0,
             busy: 0,
+            busy_total: 0,
+            busy_ascq: 0x07,
             opc_count: 0,
             cue: None,
             sao_next: 0,
@@ -609,7 +624,7 @@ impl SimDrive {
         match cdb[0] {
             op::TEST_UNIT_READY if self.busy > 0 => {
                 self.busy -= 1;
-                sense(SenseKey::NotReady, 0x04, 0x07)
+                sense(SenseKey::NotReady, 0x04, self.busy_ascq)
             }
             op::TEST_UNIT_READY => match self.need_disc() {
                 Ok(_) => ScsiReply::good(0),
@@ -619,8 +634,34 @@ impl SimDrive {
                 let mut b = [0u8; 18];
                 b[0] = 0x70;
                 b[7] = 10;
+                if self.busy > 0 {
+                    b[2] = 0x02; // NOT READY
+                    b[12] = 0x04;
+                    b[13] = self.busy_ascq;
+                    let total = self.busy_total.max(self.busy) as u32;
+                    let p = ((total - self.busy as u32) * 65536 / total.max(1)).min(65535) as u16;
+                    b[15] = 0x80;
+                    put16(&mut b, 16, p);
+                }
                 send(data, &b, cdb[4] as usize)
             }
+            op::BLANK => {
+                let d = match self.need_disc() {
+                    Ok(d) => d,
+                    Err(r) => return r,
+                };
+                if !matches!(d.profile, 0x0A | 0x13 | 0x14) {
+                    return illegal(0x30, 0x05);
+                }
+                let full = cdb[1] & 7 == 0;
+                if !matches!(cdb[1] & 7, 0 | 1) {
+                    return illegal(0x24, 0x00);
+                }
+                self.disc.as_mut().unwrap().blank_out();
+                self.long_op(if full { 20 } else { 4 }, 0x07);
+                ScsiReply::good(0)
+            }
+            op::FORMAT_UNIT => self.format(cdb, data),
             op::INQUIRY => self.spec.reply_inquiry(cdb, data),
             op::GET_CONFIGURATION => {
                 let mut s = self.spec.clone();
@@ -853,14 +894,14 @@ impl SimDrive {
                 }
                 self.sync();
                 if cdb[1] & 2 != 0 {
-                    self.busy = 2;
+                    self.long_op(2, 0x07);
                 }
                 ScsiReply::good(0)
             }
             op::CLOSE_TRACK_SESSION => {
                 let r = self.close(cdb[2] & 7, be16(cdb, 4));
                 if r.status == status::GOOD && cdb[1] & 1 != 0 {
-                    self.busy = 3;
+                    self.long_op(3, 0x07);
                 }
                 r
             }
@@ -1033,6 +1074,54 @@ impl SimDrive {
         ScsiReply::good(b.len())
     }
 
+    fn long_op(&mut self, polls: u8, ascq: u8) {
+        self.busy = polls;
+        self.busy_total = polls;
+        self.busy_ascq = ascq;
+    }
+
+    fn format(&mut self, cdb: &[u8], data: DataDir<'_>) -> ScsiReply {
+        if let Err(r) = self.need_disc() {
+            return r;
+        }
+        let DataDir::Out(p) = data else { return illegal(0x24, 0x00) };
+        if cdb[1] & 0x17 != 0x11 || p.len() < 12 || be16(p, 2) != 8 {
+            return illegal(0x24, 0x00);
+        }
+        let (blocks, ftype) = (be32(p, 4), p[8] >> 2);
+        let d = self.disc.as_mut().unwrap();
+        let allowed = d.format_capacities().formattable.iter().any(|f| f.format_type == ftype);
+        let ok = match (d.profile, ftype) {
+            (0x1A, 0x26) | (0x43, 0x30 | 0x31) | (0x12, 0x00) => {
+                d.unformatted = false;
+                true
+            }
+            (0x13 | 0x14, 0x10 | 0x15) => {
+                d.blank_out();
+                d.profile = 0x13;
+                d.random = true;
+                d.tracks = vec![SimTrack {
+                    number: 1,
+                    session: 1,
+                    start: 0,
+                    size: d.capacity,
+                    recorded: d.capacity,
+                    audio: false,
+                    closed: false,
+                    reserved: false,
+                }];
+                true
+            }
+            _ => false,
+        };
+        if !ok || !(allowed || d.profile == 0x12) || (blocks != 0 && blocks > d.capacity) {
+            return illegal(0x26, 0x00);
+        }
+        let polls = if ftype == 0x15 || (ftype == 0x30 && p[8] & 3 == 0) || ftype == 0x26 { 3 } else { 12 };
+        self.long_op(polls, 0x04);
+        ScsiReply::good(0)
+    }
+
     fn reserve(&mut self, size: u32) -> ScsiReply {
         if let Err(r) = self.need_disc() {
             return r;
@@ -1117,6 +1206,26 @@ impl SimDrive {
 }
 
 impl SimDisc {
+    /// BLANK result: an empty sequential disc (DVD-RW restricted overwrite returns to sequential).
+    pub fn blank_out(&mut self) {
+        if self.profile == 0x13 {
+            self.profile = 0x14;
+        }
+        self.random = false;
+        self.finalized = false;
+        self.tracks = vec![SimTrack {
+            number: 1,
+            session: 1,
+            start: 0,
+            size: self.capacity,
+            recorded: 0,
+            audio: false,
+            closed: false,
+            reserved: false,
+        }];
+        let _ = self.data.lock().clear();
+    }
+
     /// Close track `number`. Reserved tracks are padded to their size; an invisible track
     /// is cut at its NWA and a new invisible track takes the remaining space.
     pub fn close_track(&mut self, number: u16) -> bool {

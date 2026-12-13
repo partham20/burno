@@ -4,7 +4,7 @@ Open-source CD/DVD/BD burning suite. Windows first, Linux and macOS later. GPLv3
 
 The engine talks to the drive directly with SCSI/MMC (Windows SPTI) — no cdrecord, IMAPI or other burn tools.
 
-Status: **M4** (burn ISO/UDF images to CD-R/RW (SAO/TAO, multisession), DVD±R/RW, DVD+R DL, BD-R/RE; test write) on top of M0–M3.
+Status: **M5** (burn CD/DVD/BD data images, erase CD-RW/DVD-RW, format DVD+RW/DVD-RW/BD-RE/DVD-RAM) on top of M0–M4.
 [docs/hw-checklist.md](docs/hw-checklist.md) for what has been verified on real hardware (nothing yet).
 
 ```

@@ -101,6 +101,20 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Erase a CD-RW or DVD-RW (quick by default)
+    Erase {
+        drive: String,
+        /// Blank the whole disc (slow)
+        #[arg(long)]
+        full: bool,
+    },
+    /// Format a DVD+RW, DVD-RW (restricted overwrite), DVD-RAM or BD-RE
+    Format {
+        drive: String,
+        /// Full format / certification (slow)
+        #[arg(long)]
+        full: bool,
+    },
     /// Set the drive's read and write speed
     Speed {
         drive: String,
@@ -179,6 +193,8 @@ where
             };
             ops::burn(open(p, &resolve(p, drive)?)?, image, o, *dry_run, out)
         }
+        Cmd::Erase { drive, full } => ops::erase(open(p, &resolve(p, drive)?)?, *full, out),
+        Cmd::Format { drive, full } => ops::format(open(p, &resolve(p, drive)?)?, *full, out),
         Cmd::Speed { drive, speed } => {
             let x = if speed.eq_ignore_ascii_case("max") { None } else { Some(speed.trim_end_matches('x').parse()?) };
             let mut d = open(p, &resolve(p, drive)?)?;
@@ -401,6 +417,20 @@ mod tests {
             assert_eq!(on_disc, img);
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn erase_and_format_mock() {
+        let mut p = SimPlatform::default();
+        p.drives[1].2 = Some(burno_core::sim::SimDisc::cd_rw());
+        p.drives[2].2 = Some(burno_core::sim::SimDisc::bd_re().unformatted());
+        let go = |c: Cmd| {
+            let mut v = Vec::new();
+            run(&p, &c, &mut v).map(|_| String::from_utf8(v).unwrap())
+        };
+        assert!(go(Cmd::Erase { drive: "1".into(), full: false }).unwrap().contains("Erased"));
+        assert!(go(Cmd::Format { drive: "2".into(), full: true }).unwrap().contains("Formatted  type 30h"));
+        assert!(go(Cmd::Erase { drive: "0".into(), full: false }).is_err());
     }
 
     #[test]

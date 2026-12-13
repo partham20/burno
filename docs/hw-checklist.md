@@ -75,3 +75,15 @@ medium (type + MID if known), Windows version, admin or not, and attach the `--t
 | 5 | CD-RW `--test` | completes, disc stays blank | ☐ |
 | 6 | `--incremental` on blank CD-R | TAO, `5B` func 1 then 2, finalized | ☐ |
 | 7 | 700 MB image on 80 min CD-R | fits, verify OK; 703 MB refused with free-space error | ☐ |
+
+## M5 — erase and format
+| # | Test | Expected | Result |
+|---|---|---|---|
+| 1 | used CD-RW, `burno erase E:` | done in < 2 min; `burno media` shows blank | ☐ |
+| 2 | CD-RW `--full` | progress moves; blank afterwards | ☐ |
+| 3 | DVD-RW quick erase, then burn | burn OK | ☐ |
+| 4 | DVD-RW `burno format E:` | profile 0013h (restricted overwrite); overwrite burn OK | ☐ |
+| 5 | new DVD+RW, burn without format | refused with "run burno format" | ☐ |
+| 6 | DVD+RW `burno format E:` then burn | burn OK, readable in another drive | ☐ |
+| 7 | new BD-RE quick format | finishes in minutes; burn OK | ☐ |
+| 8 | BD-RE `--full` | certification runs, progress shown (note time) | ☐ |

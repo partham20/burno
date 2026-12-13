@@ -164,6 +164,9 @@ impl<T: ScsiTransport> Drive<T> {
         }
         let unit = crate::sim::write_unit(profile);
         let (start, free, track) = if flow == Flow::Overwrite {
+            if self.read_format_capacities().is_ok_and(|f| f.current_kind == crate::media::CapacityKind::Unformatted) {
+                return Err(MmcError::Invalid("disc is not formatted; run `burno format` first".into()));
+            }
             let cap = self.read_capacity()?;
             (0, cap.blocks() as u32, 1)
         } else {

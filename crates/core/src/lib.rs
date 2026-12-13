@@ -12,6 +12,7 @@ pub mod cdb;
 pub mod config;
 pub mod cue;
 pub mod drive;
+pub mod erase;
 pub mod error;
 pub mod events;
 pub mod hex;

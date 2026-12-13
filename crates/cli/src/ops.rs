@@ -206,3 +206,20 @@ pub fn burn<T: ScsiTransport + 'static>(
     }
     Ok(())
 }
+
+pub fn erase<T: ScsiTransport + 'static>(d: Drive<T>, full: bool, out: &mut dyn Write) -> Res {
+    let mut d = d;
+    let job = Job::spawn(move |ctx| d.erase(full, ctx));
+    run_job(job, 1.0)?;
+    writeln!(out, "Erased     ({})", if full { "full" } else { "quick" })?;
+    Ok(())
+}
+
+pub fn format<T: ScsiTransport + 'static>(d: Drive<T>, full: bool, out: &mut dyn Write) -> Res {
+    let mut d = d;
+    let kind = if full { burno_core::erase::FormatKind::Full } else { burno_core::erase::FormatKind::Quick };
+    let job = Job::spawn(move |ctx| d.format(kind, ctx));
+    let (t, blocks) = run_job(job, 1.0)?;
+    writeln!(out, "Formatted  type {t:02X}h, {blocks} blocks")?;
+    Ok(())
+}
