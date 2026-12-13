@@ -4,7 +4,7 @@ Open-source CD/DVD/BD burning suite. Windows first, Linux and macOS later. GPLv3
 
 The engine talks to the drive directly with SCSI/MMC (Windows SPTI) — no cdrecord, IMAPI or other burn tools.
 
-Status: **M0** (drive discovery). See [PLAN.md](PLAN.md) for the roadmap and
+Status: **M1** (media information, tray control) on top of M0.
 [docs/hw-checklist.md](docs/hw-checklist.md) for what has been verified on real hardware (nothing yet).
 
 ```

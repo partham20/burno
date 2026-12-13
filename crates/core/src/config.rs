@@ -133,6 +133,38 @@ impl Configuration {
     }
 }
 
+/// Media family of a profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    None,
+    Cd,
+    Dvd,
+    Bd,
+    HdDvd,
+    Other,
+}
+
+pub fn family(p: u16) -> Family {
+    match p {
+        0 => Family::None,
+        0x08..=0x0A => Family::Cd,
+        0x10..=0x2B => Family::Dvd,
+        0x40..=0x43 => Family::Bd,
+        0x50..=0x5A => Family::HdDvd,
+        _ => Family::Other,
+    }
+}
+
+/// Write-once profiles (sequential recording, no overwrite).
+pub fn is_write_once(p: u16) -> bool {
+    matches!(p, 0x09 | 0x11 | 0x15 | 0x16 | 0x1B | 0x2B | 0x41 | 0x42)
+}
+
+/// Rewritable profiles (erase/format/overwrite).
+pub fn is_rewritable(p: u16) -> bool {
+    matches!(p, 0x0A | 0x12 | 0x13 | 0x14 | 0x17 | 0x1A | 0x2A | 0x43)
+}
+
 pub fn profile_name(p: u16) -> &'static str {
     match p {
         0x0000 => "none",

@@ -30,11 +30,14 @@ pub fn interpret(r: &ScsiReply) -> Result<usize, MmcError> {
 
 pub struct Drive<T: ScsiTransport> {
     t: T,
+    /// UNIT ATTENTION (media changed, reset) is reported once and then cleared;
+    /// commands are reissued up to this many times.
+    pub ua_retries: u8,
 }
 
 impl<T: ScsiTransport> Drive<T> {
     pub fn new(t: T) -> Self {
-        Self { t }
+        Self { t, ua_retries: 2 }
     }
     pub fn transport(&self) -> &T {
         &self.t
@@ -48,8 +51,23 @@ impl<T: ScsiTransport> Drive<T> {
 
     /// Execute a raw CDB and interpret status/sense.
     pub fn exec(&mut self, cdb: &[u8], data: DataDir<'_>, timeout: Duration) -> Result<usize, MmcError> {
-        let r = self.t.execute(cdb, data, timeout)?;
-        interpret(&r)
+        let mut data = data;
+        let mut left = self.ua_retries;
+        loop {
+            let d = match &mut data {
+                DataDir::None => DataDir::None,
+                DataDir::In(b) => DataDir::In(b),
+                DataDir::Out(b) => DataDir::Out(b),
+            };
+            let r = self.t.execute(cdb, d, timeout)?;
+            match interpret(&r) {
+                Err(e) if left > 0 && e.class() == Some(SenseClass::UnitAttention) => {
+                    log::debug!(target: "burno::scsi", "unit attention ({e}), reissuing {:02X}", cdb[0]);
+                    left -= 1;
+                }
+                x => return x,
+            }
+        }
     }
 
     /// Data-in command into an aligned buffer; returns the bytes the drive sent.
@@ -159,8 +177,11 @@ mod tests {
         let mut m = MockDrive::from_spec(MockSpec::dvd_writer(Some(0x001B)));
         m.inject_once(SenseBuf::fixed(SenseKey::UnitAttention, 0x28, 0x00));
         let mut d = Drive::new(m);
-        assert_eq!(d.inquiry().unwrap_err().class(), Some(SenseClass::UnitAttention));
         assert!(d.inquiry().is_ok());
+        assert_eq!(d.transport().history.len(), 2);
+        d.ua_retries = 0;
+        d.transport_mut().inject_once(SenseBuf::fixed(SenseKey::UnitAttention, 0x28, 0x00));
+        assert_eq!(d.inquiry().unwrap_err().class(), Some(SenseClass::UnitAttention));
     }
 
     #[test]

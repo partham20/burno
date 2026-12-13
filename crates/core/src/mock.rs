@@ -83,33 +83,10 @@ impl MockDrive {
             Some(_) => ScsiReply::good(0),
             None => ScsiReply::check(SenseBuf::fixed(SenseKey::NotReady, 0x3A, 0x01)),
         });
-        let inq = spec.inquiry_bytes();
-        m.on(op::INQUIRY, move |cdb, data| {
-            let alloc = u16::from_be_bytes([cdb[3], cdb[4]]) as usize;
-            respond_in(data, &inq[..alloc.min(inq.len())])
-        });
-        let s = spec.clone();
-        m.on(op::GET_CONFIGURATION, move |cdb, data| {
-            let rt = match cdb[1] & 3 {
-                0 => Rt::All,
-                1 => Rt::Current,
-                2 => Rt::One,
-                _ => return ScsiReply::check(SenseBuf::fixed(SenseKey::IllegalRequest, 0x24, 0x00)),
-            };
-            let start = u16::from_be_bytes([cdb[2], cdb[3]]);
-            let alloc = u16::from_be_bytes([cdb[7], cdb[8]]) as usize;
-            let feats: Vec<FeatureDescriptor> = s
-                .features()
-                .into_iter()
-                .filter(|f| match rt {
-                    Rt::All => f.code >= start,
-                    Rt::Current => f.code >= start && f.current,
-                    Rt::One => f.code == start,
-                })
-                .collect();
-            let resp = Configuration::encode(s.medium.unwrap_or(0), &feats);
-            respond_in(data, &resp[..alloc.min(resp.len())])
-        });
+        let s1 = spec.clone();
+        m.on(op::INQUIRY, move |cdb, data| s1.reply_inquiry(cdb, data));
+        let s2 = spec;
+        m.on(op::GET_CONFIGURATION, move |cdb, data| s2.reply_config(cdb, data));
         m
     }
 }
@@ -201,6 +178,35 @@ impl MockSpec {
         s.extra.push((0x0041, 1, vec![0; 20]));
         s.extra.push((0x0108, 0, b"MOCKSN0001  ".to_vec()));
         s
+    }
+
+    pub fn reply_inquiry(&self, cdb: &[u8], data: DataDir<'_>) -> ScsiReply {
+        let inq = self.inquiry_bytes();
+        let alloc = u16::from_be_bytes([cdb[3], cdb[4]]) as usize;
+        respond_in(data, &inq[..alloc.min(inq.len())])
+    }
+
+    /// GET CONFIGURATION with RT filtering, current profile from `self.medium`.
+    pub fn reply_config(&self, cdb: &[u8], data: DataDir<'_>) -> ScsiReply {
+        let rt = match cdb[1] & 3 {
+            0 => Rt::All,
+            1 => Rt::Current,
+            2 => Rt::One,
+            _ => return ScsiReply::check(SenseBuf::fixed(SenseKey::IllegalRequest, 0x24, 0x00)),
+        };
+        let start = u16::from_be_bytes([cdb[2], cdb[3]]);
+        let alloc = u16::from_be_bytes([cdb[7], cdb[8]]) as usize;
+        let feats: Vec<FeatureDescriptor> = self
+            .features()
+            .into_iter()
+            .filter(|f| match rt {
+                Rt::All => f.code >= start,
+                Rt::Current => f.code >= start && f.current,
+                Rt::One => f.code == start,
+            })
+            .collect();
+        let resp = Configuration::encode(self.medium.unwrap_or(0), &feats);
+        respond_in(data, &resp[..alloc.min(resp.len())])
     }
 
     pub fn inquiry_bytes(&self) -> Vec<u8> {
