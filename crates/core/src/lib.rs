@@ -9,6 +9,8 @@ pub mod buf;
 pub mod burn;
 pub mod bytes;
 pub mod cdb;
+pub mod cdburn;
+pub mod cdtext;
 pub mod config;
 pub mod cue;
 pub mod drive;

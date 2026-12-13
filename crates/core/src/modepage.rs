@@ -43,6 +43,8 @@ pub mod dbt {
     pub const RAW_PW_PACKED: u8 = 2;
     pub const RAW_PW: u8 = 3;
     pub const MODE1: u8 = 8;
+    /// Mode 2, 2336 bytes user data (formless).
+    pub const MODE2: u8 = 9;
     pub const MODE2_F1: u8 = 10;
     pub const MODE2_F2: u8 = 12;
     pub const MODE2_MIXED: u8 = 13;
@@ -112,6 +114,32 @@ impl WriteParams {
     }
     pub fn set_audio_pause(&mut self, frames: u16) {
         put16(&mut self.raw, 14, frames);
+    }
+    /// Media Catalog Number (13 digits, TAO): bytes 16-31, MCVAL in byte 16 bit 7. `None` clears it.
+    pub fn set_mcn(&mut self, mcn: Option<&str>) {
+        self.raw[16..32].fill(0);
+        if let Some(m) = mcn {
+            self.raw[16] = 0x80;
+            for (i, b) in m.bytes().take(13).enumerate() {
+                self.raw[17 + i] = b;
+            }
+        }
+    }
+    /// ISRC (12 characters, TAO, per track): bytes 32-47, TCVAL in byte 32 bit 7. `None` clears it.
+    pub fn set_isrc(&mut self, isrc: Option<&str>) {
+        self.raw[32..48].fill(0);
+        if let Some(c) = isrc {
+            self.raw[32] = 0x80;
+            for (i, b) in c.bytes().take(12).enumerate() {
+                self.raw[33 + i] = b;
+            }
+        }
+    }
+    pub fn mcn(&self) -> Option<String> {
+        (self.raw[16] & 0x80 != 0).then(|| String::from_utf8_lossy(&self.raw[17..30]).into_owned())
+    }
+    pub fn isrc(&self) -> Option<String> {
+        (self.raw[32] & 0x80 != 0).then(|| String::from_utf8_lossy(&self.raw[33..45]).into_owned())
     }
     pub fn bufe(&self) -> bool {
         self.raw[2] & 0x40 != 0

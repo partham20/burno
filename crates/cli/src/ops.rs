@@ -207,7 +207,7 @@ fn build_tree(
     let (root, prev_label, start) = match prev {
         Some((mut old, label, start)) => {
             old.overlay(new);
-            (old, Some(label), start)
+            (old, Some(label).filter(|l| !l.is_empty()), start)
         }
         None => (new, None, 0),
     };
@@ -285,6 +285,9 @@ pub fn burn<T: ScsiTransport + 'static>(
     dry_run: bool,
     out: &mut dyn Write,
 ) -> Res {
+    if paths.len() == 1 && paths[0].extension().is_some_and(|e| e.eq_ignore_ascii_case("cue")) {
+        return burn_cue(d, &paths[0], o, dry_run, out);
+    }
     let files = !(paths.len() == 1 && is_image(&paths[0]));
     if files && fs.udf.is_some() && !o.finalize {
         return Err(
@@ -301,6 +304,14 @@ pub fn burn<T: ScsiTransport + 'static>(
             let (n, _, _) = tree.stats();
             writeln!(out, "Import     {n} files from the session at LBA {s}; new session at LBA {nwa}")?;
             prev = Some((tree, label, nwa));
+        }
+    }
+    if files && prev.is_none() && d.read_disc_info()?.status == burno_core::media::DiscStatus::Appendable {
+        // Appendable disc with nothing to import (audio session of a CD-Extra, or --no-import):
+        // the new file system still has to be built for the address it is written at.
+        if let Some(nwa) = d.next_writable()?.filter(|&n| n > 0) {
+            writeln!(out, "Session    new data session at LBA {nwa}")?;
+            prev = Some((burno_fs::Dir::new(), String::new(), nwa));
         }
     }
     let src = input(paths, fs, prev, !o.finalize)?;
@@ -355,5 +366,134 @@ pub fn format<T: ScsiTransport + 'static>(d: Drive<T>, full: bool, out: &mut dyn
     let job = Job::spawn(move |ctx| d.format(kind, ctx));
     let (t, blocks) = run_job(job, 1.0)?;
     writeln!(out, "Formatted  type {t:02X}h, {blocks} blocks")?;
+    Ok(())
+}
+
+pub struct AudioArgs {
+    pub gap: f64,
+    pub cd_text: bool,
+    pub title: Option<String>,
+    pub performer: Option<String>,
+    pub mcn: Option<String>,
+}
+
+fn mmss(blocks: u64) -> String {
+    format!("{:02}:{:02}.{:02}", blocks / 4500, blocks / 75 % 60, blocks % 75 * 100 / 75)
+}
+
+/// One track per audio file.
+pub fn audio<T: ScsiTransport + 'static>(
+    d: Drive<T>,
+    files: &[std::path::PathBuf],
+    a: &AudioArgs,
+    cd: &crate::CdArgs,
+    out: &mut dyn Write,
+) -> Res {
+    use burno_core::cdburn::{CdLayout, CdTrack, TrackKind};
+    use burno_core::cdtext::{self, CdText};
+    if !(0.0..=600.0).contains(&a.gap) {
+        return Err("--gap must be 0 to 600 seconds".into());
+    }
+    let gap = (a.gap * 75.0).round() as u32;
+    let mut layout = CdLayout { mcn: a.mcn.clone(), ..Default::default() };
+    let mut text = CdText::new(1);
+    let mut album: (Option<String>, Option<String>) = (None, None);
+    for (i, f) in files.iter().enumerate() {
+        let af = burno_audio::decode::open(f).map_err(|e| format!("{}: {e}", f.display()))?;
+        let tno = i as u8 + 1;
+        let stem = f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        text.set(cdtext::TITLE, tno, af.tags.title.as_deref().unwrap_or(&stem));
+        if let Some(p) = &af.tags.artist {
+            text.set(cdtext::PERFORMER, tno, p);
+        }
+        album.0 = album.0.or(af.tags.album.clone());
+        album.1 = album.1.or(af.tags.album_artist.clone()).or(af.tags.artist.clone());
+        let mut t = CdTrack::new(TrackKind::Audio, af.source);
+        t.pregap = if i == 0 { 150 } else { gap };
+        layout.tracks.push(t);
+    }
+    if let Some(t) = a.title.clone().or(album.0) {
+        text.set(cdtext::TITLE, 0, &t);
+    }
+    if let Some(p) = a.performer.clone().or(album.1) {
+        text.set(cdtext::PERFORMER, 0, &p);
+    }
+    if a.cd_text {
+        layout.cd_text = Some(text);
+    }
+    burn_layout(d, layout, cd.options(false), cd.dry_run, out)
+}
+
+/// Burn a .cue sheet (with its BIN / audio files).
+pub fn burn_cue<T: ScsiTransport + 'static>(
+    d: Drive<T>,
+    cue: &Path,
+    o: burno_core::burn::BurnOptions,
+    dry_run: bool,
+    out: &mut dyn Write,
+) -> Res {
+    let c = burno_audio::CueFile::load(cue)?;
+    for w in &c.warnings {
+        eprintln!("warning: {w}");
+    }
+    let dir = cue.parent().unwrap_or(Path::new("."));
+    let layout = c.layout(dir)?;
+    burn_layout(d, layout, o, dry_run, out)
+}
+
+fn burn_layout<T: ScsiTransport + 'static>(
+    mut d: Drive<T>,
+    layout: burno_core::cdburn::CdLayout,
+    o: burno_core::burn::BurnOptions,
+    dry_run: bool,
+    out: &mut dyn Write,
+) -> Res {
+    let plan = d.plan_cd(&layout, &o)?;
+    let total: u64 = plan.tracks.iter().map(|t| t.length as u64 + (t.start - t.pregap_start) as u64).sum();
+    writeln!(
+        out,
+        "Plan       CD {}: {} tracks, {} total, {} free on {}",
+        if plan.tao { "TAO" } else { "SAO" },
+        plan.tracks.len(),
+        mmss(total),
+        mmss(plan.free as u64),
+        crate::medium(plan.profile)
+    )?;
+    let title =
+        |n: u8| layout.cd_text.as_ref().and_then(|t| t.get(burno_core::cdtext::TITLE, n).map(|s| format!("  \"{s}\"")));
+    if let Some(t) = title(0) {
+        writeln!(out, "Album     {t}")?;
+    }
+    for (t, p) in layout.tracks.iter().zip(&plan.tracks) {
+        let kind = match t.kind {
+            burno_core::cdburn::TrackKind::Audio => "audio",
+            burno_core::cdburn::TrackKind::Mode1 => "data ",
+            burno_core::cdburn::TrackKind::Mode2 => "mode2",
+        };
+        let pg = (p.start - p.pregap_start) as u64;
+        let gap = if pg > 0 { format!("  (gap {})", mmss(pg)) } else { String::new() };
+        writeln!(
+            out,
+            "Track {:02}   {kind}  {}{}{gap}",
+            p.number,
+            mmss(p.length as u64),
+            title(p.number).unwrap_or_default()
+        )?;
+    }
+    if plan.cd_text {
+        writeln!(out, "CD-Text    yes")?;
+    }
+    if dry_run {
+        return Ok(());
+    }
+    let ox = one_x(&mut d);
+    let job = Job::spawn(move |ctx| d.burn_cd(&layout, &o, ctx));
+    let r = run_job(job, ox)?;
+    let what = if r.test { "Simulated" } else { "Burned" };
+    writeln!(out, "{what:<10} {} tracks in {:.1}s", r.plan.tracks.len(), r.elapsed.as_secs_f64())?;
+    for (n, dg) in &r.verified {
+        writeln!(out, "Verify     track {n:02} OK")?;
+        print_digests(dg, out)?;
+    }
     Ok(())
 }

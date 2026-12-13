@@ -109,3 +109,15 @@ medium (type + MID if known), Windows version, admin or not, and attach the `--t
 | 5 | CD-R same as 4 | Import line; both folders visible on Windows and Linux | ☐ |
 | 6 | third session replaces a file from the first | new contents shown | ☐ |
 | 7 | `--udf --multisession` | refused before writing | ☐ |
+
+## M8 — Audio CD, CD-Text, BIN/CUE
+| # | Test | Expected | Result |
+|---|---|---|---|
+| 1 | `burno audio E: a.wav b.flac c.mp3 --cd-text --title "Test"` on CD-R | plays in a CD player; titles show on a CD-Text player / in foobar2000 | ☐ |
+| 2 | same with `--gap 0` | gapless between tracks | ☐ |
+| 3 | `--mcn` and a cue with ISRC, then read back with another tool (e.g. EAC "Detect ISRC") | MCN/ISRC match | ☐ |
+| 4 | `burno audio E: … --tao` | plays; 2 s gaps; warning that CD-Text was left out | ☐ |
+| 5 | `burno burn E: game.cue` (MODE2/2352 PS1 or VCD image) | image re-ripped matches the BIN | ☐ |
+| 6 | mixed-mode cue (MODE1 + AUDIO) | data track mounts, audio plays | ☐ |
+| 7 | CD-Extra: `burno audio E: … --multisession`, then `burno burn E: folder` | player plays audio; Explorer shows the folder | ☐ |
+| 8 | `--test` audio burn | nothing recorded, disc still blank | ☐ |

@@ -73,6 +73,11 @@ pub struct SimDisc {
     pub zero_fill: bool,
     /// LBA → remaining failures (MEDIUM ERROR 11/00 "unrecovered read error"); 255 = always.
     pub bad: BTreeMap<u32, u8>,
+    /// Blocks written in a size other than 2048 (CD-DA 2352, Mode 2 2336), by LBA.
+    pub raw: BTreeMap<u32, Vec<u8>>,
+    /// Media Catalog Number and per-track ISRC recorded in the Q sub-channel.
+    pub mcn: Option<String>,
+    pub isrc: BTreeMap<u16, String>,
 }
 
 /// Deterministic content of blocks that were never written explicitly (pressed discs).
@@ -123,6 +128,9 @@ impl SimDisc {
             data: Store::mem(),
             zero_fill: false,
             bad: BTreeMap::new(),
+            raw: BTreeMap::new(),
+            mcn: None,
+            isrc: BTreeMap::new(),
         }
     }
 
@@ -508,6 +516,8 @@ pub struct SimDrive {
     /// Cue sheet from SEND CUE SHEET (CD SAO) and the next LBA the host must write.
     pub cue: Option<crate::cue::CueSheet>,
     pub sao_next: i32,
+    /// CD-Text packs received in the SAO lead-in.
+    pub lead_in: Vec<[u8; 18]>,
     /// Where the disc's state goes when this drive handle is dropped (virtual drives that
     /// outlive one command, e.g. a second multisession burn).
     pub keep: Option<std::sync::Arc<std::sync::Mutex<SimDisc>>>,
@@ -602,6 +612,7 @@ impl SimDrive {
             opc_count: 0,
             cue: None,
             sao_next: 0,
+            lead_in: Vec::new(),
             keep: None,
             events: VecDeque::new(),
             unit_attention: None,
@@ -896,7 +907,12 @@ impl SimDrive {
                 let free = d.open_track().map(|t| t.size).unwrap_or(0) as i32;
                 match crate::cue::CueSheet::parse(p) {
                     Ok(c) if c.span().1 <= free => {
-                        self.sao_next = c.span().0;
+                        self.sao_next = match (c.entries[0].form, &d.atip) {
+                            (crate::cue::form::LEAD_IN_CD_TEXT, Some(a)) => a.lead_in_start.to_lba(),
+                            (crate::cue::form::LEAD_IN_CD_TEXT, None) => return illegal(0x26, 0x00),
+                            _ => c.span().0,
+                        };
+                        self.lead_in.clear();
                         self.cue = Some(c);
                         ScsiReply::good(0)
                     }
@@ -1006,9 +1022,6 @@ impl SimDrive {
         let lba = be32(cdb, 2);
         let n = if cdb[0] == op::WRITE_10 { be16(cdb, 7) as u32 } else { be32(cdb, 6) };
         let DataDir::Out(b) = data else { return illegal(0x24, 0x00) };
-        if b.len() != n as usize * DATA_BLOCK {
-            return illegal(0x24, 0x00);
-        }
         let test = self.wparams.test_write();
         let buf_len = self.caps.buffer_kb as u32 * 1024;
         let d = self.disc.as_mut().unwrap();
@@ -1019,33 +1032,56 @@ impl SimDrive {
             return illegal(0x30, 0x05);
         }
         let wt = self.wparams.write_type();
-        if family(d.profile) == Family::Cd && !d.random {
-            if !matches!(wt, 1 | 2) {
-                return illegal(0x2C, 0x00);
+        let cd_seq = family(d.profile) == Family::Cd && !d.random;
+        if cd_seq && wt == 2 {
+            let Some(cue) = &self.cue else { return illegal(0x2C, 0x00) };
+            let l = lba as i32;
+            if l != self.sao_next || l + n as i32 > cue.span().1 || n == 0 {
+                return illegal(0x21, 0x02);
             }
-            if wt == 2 {
-                let Some(cue) = &self.cue else { return illegal(0x2C, 0x00) };
-                let l = lba as i32;
-                if l != self.sao_next || l + n as i32 > cue.span().1 {
-                    return illegal(0x21, 0x02);
-                }
-                self.sao_next += n as i32;
-                if !test {
-                    let t = d.tracks.last_mut().unwrap();
-                    t.recorded = self.sao_next.max(0) as u32 - t.start;
-                    let mut st = d.data.lock();
-                    for i in 0..n as i32 {
-                        if l + i >= 0 {
-                            let o = i as usize * DATA_BLOCK;
-                            if st.write((l + i) as u32, &b[o..o + DATA_BLOCK]).is_err() {
-                                return sense(SenseKey::MediumError, 0x0C, 0x00);
-                            }
-                        }
+            // Block size from the cue sheet's data form; one size per WRITE, generated forms take no data.
+            let bs = crate::cue::block_bytes(cue.form_at(l));
+            if bs == 0 || (1..n as i32).any(|k| crate::cue::block_bytes(cue.form_at(l + k)) != bs) {
+                return illegal(0x64, 0x00);
+            }
+            if b.len() != n as usize * bs {
+                return illegal(0x24, 0x00);
+            }
+            self.sao_next += n as i32;
+            if l < cue.span().0 {
+                // Lead-in: packed R-W sub-channel carrying CD-Text.
+                for blk in b.chunks(96) {
+                    if let Ok(p) = crate::cdtext::rw_to_packs(blk) {
+                        self.lead_in.extend(p);
                     }
                 }
-                self.pending = (self.pending + b.len() as u32).min(buf_len);
-                return ScsiReply::good(b.len());
+            } else if !test {
+                let t = d.tracks.last_mut().unwrap();
+                t.recorded = self.sao_next.max(0) as u32 - t.start;
+                if let Err(r) = d.put(l, n, bs, b) {
+                    return r;
+                }
             }
+            self.pending = (self.pending + b.len() as u32).min(buf_len);
+            return ScsiReply::good(b.len());
+        }
+        if cd_seq && wt != 1 {
+            return illegal(0x2C, 0x00);
+        }
+        let bs = if cd_seq {
+            match self.wparams.data_block_type() {
+                0 => CDDA_BLOCK,
+                8 | 10 => DATA_BLOCK,
+                9 => 2336,
+                12 => 2324,
+                13 => 2332,
+                _ => return illegal(0x64, 0x00),
+            }
+        } else {
+            DATA_BLOCK
+        };
+        if b.len() != n as usize * bs {
+            return illegal(0x24, 0x00);
         }
         if d.random {
             if d.unformatted {
@@ -1059,6 +1095,8 @@ impl SimDrive {
                 return illegal(0x21, 0x02);
             }
             let off = if test { self.test_off } else { 0 };
+            let audio = self.wparams.track_mode() & 4 == 0;
+            let (isrc, mcn) = (self.wparams.isrc(), self.wparams.mcn());
             let Some(t) = d.tracks.iter_mut().find(|t| !t.closed && lba == t.nwa() + off) else {
                 return illegal(0x21, 0x02);
             };
@@ -1075,15 +1113,21 @@ impl SimDrive {
             if test {
                 self.test_off += n;
             } else {
+                if cd_seq && t.recorded == 0 {
+                    t.audio = audio;
+                    if let Some(i) = isrc {
+                        d.isrc.insert(t.number, i);
+                    }
+                    if mcn.is_some() {
+                        d.mcn = mcn;
+                    }
+                }
                 t.recorded += n;
             }
         }
         if !test {
-            let mut s = d.data.lock();
-            for i in 0..n as usize {
-                if s.write(lba + i as u32, &b[i * DATA_BLOCK..(i + 1) * DATA_BLOCK]).is_err() {
-                    return sense(SenseKey::MediumError, 0x0C, 0x00);
-                }
+            if let Err(r) = d.put(lba as i32, n, bs, b) {
+                return r;
             }
         }
         self.pending = (self.pending + b.len() as u32).min(buf_len);
@@ -1171,15 +1215,13 @@ impl SimDrive {
         let dao = self.wparams.write_type() == 2;
         let finalize = self.wparams.multisession() == 0;
         let cue = self.cue.take();
-        let sao_done = cue.is_some_and(|c| self.sao_next == c.span().1);
+        let sao_next = self.sao_next;
+        let lead_in = std::mem::take(&mut self.lead_in);
         let Some(d) = self.disc.as_mut() else { return };
         let _ = d.data.lock().flush();
         // CD SAO: the drive writes the lead-out and closes the session once the whole cue sheet was written.
-        if !test && dao && sao_done && family(d.profile) == Family::Cd {
-            if let Some(n) = d.open_track().map(|t| t.number) {
-                d.close_track(n);
-                d.close_session(finalize);
-            }
+        if let Some(c) = cue.filter(|c| !test && dao && sao_next == c.span().1 && family(d.profile) == Family::Cd) {
+            d.finish_sao(&c, &lead_in, finalize);
         }
         // DVD-R DAO: the drive closes the reserved track and the session (finalizing per MultiSession) on flush.
         if !test && dao && is_dvd_minus_seq(d.profile) {
@@ -1222,6 +1264,77 @@ impl SimDrive {
 }
 
 impl SimDisc {
+    /// SAO complete: split the open track into the cue sheet's tracks, record MCN/ISRC/CD-Text, close the session.
+    fn finish_sao(&mut self, c: &crate::cue::CueSheet, lead_in: &[[u8; 18]], finalize: bool) {
+        let Some(i) = self.tracks.iter().position(|t| !t.closed) else { return };
+        let open = self.tracks.remove(i);
+        let lead_out = c.span().1.max(0) as u32;
+        let ts = c.tracks();
+        for (k, &(tno, lba, ctl)) in ts.iter().enumerate() {
+            let start = if k == 0 { open.start } else { lba.max(0) as u32 };
+            let end = ts.get(k + 1).map(|n| n.1.max(0) as u32).unwrap_or(lead_out);
+            self.tracks.push(SimTrack {
+                number: tno as u16,
+                session: open.session,
+                start,
+                size: end - start,
+                recorded: end - start,
+                audio: ctl & 4 == 0,
+                closed: true,
+                reserved: false,
+            });
+        }
+        if open.size > lead_out - open.start {
+            self.tracks.push(SimTrack {
+                number: ts.last().map(|t| t.0 as u16 + 1).unwrap_or(open.number + 1),
+                start: lead_out,
+                size: open.size - (lead_out - open.start),
+                recorded: 0,
+                closed: false,
+                ..open
+            });
+        }
+        for (_, code) in &c.codes {
+            let txt = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+            match code[0] & 0x0F {
+                2 => {
+                    let m = self.mcn.get_or_insert_with(String::new);
+                    let take = 13usize.saturating_sub(m.len()).min(7);
+                    m.push_str(&txt(&code[1..1 + take]));
+                }
+                3 => self.isrc.entry(code[1] as u16).or_default().push_str(&txt(&code[2..8])),
+                _ => {}
+            }
+        }
+        let mut packs: Vec<[u8; 18]> = Vec::new();
+        for p in lead_in {
+            if !packs.iter().any(|q| q[2] == p[2]) {
+                packs.push(*p);
+            }
+        }
+        packs.sort_by_key(|p| p[2]);
+        self.cd_text = packs;
+        self.close_session(finalize);
+    }
+
+    /// Store `n` blocks of `bs` bytes from LBA `l` (negative LBAs are pregap: not stored).
+    fn put(&mut self, l: i32, n: u32, bs: usize, b: &[u8]) -> Result<(), ScsiReply> {
+        let mut st = self.data.lock();
+        for i in 0..n as i32 {
+            if l + i < 0 {
+                continue;
+            }
+            let blk = &b[i as usize * bs..(i as usize + 1) * bs];
+            if bs == DATA_BLOCK {
+                self.raw.remove(&((l + i) as u32));
+                st.write((l + i) as u32, blk).map_err(|_| sense(SenseKey::MediumError, 0x0C, 0x00))?;
+            } else {
+                self.raw.insert((l + i) as u32, blk.to_vec());
+            }
+        }
+        Ok(())
+    }
+
     /// BLANK result: an empty sequential disc (DVD-RW restricted overwrite returns to sequential).
     pub fn blank_out(&mut self) {
         if self.profile == 0x13 {
@@ -1239,6 +1352,10 @@ impl SimDisc {
             closed: false,
             reserved: false,
         }];
+        self.raw.clear();
+        self.cd_text.clear();
+        self.mcn = None;
+        self.isrc.clear();
         let _ = self.data.lock().clear();
     }
 
