@@ -170,15 +170,88 @@ pub fn hash_file(path: &Path, out: &mut dyn Write) -> Res {
     print_digests(&dg, out)
 }
 
+/// What to burn: an image file, or a tree built into ISO 9660 + Joliet on the fly.
+struct Input {
+    src: Box<dyn burno_core::burn::Source>,
+    label: Option<String>,
+    summary: Option<String>,
+}
+
+fn is_image(p: &Path) -> bool {
+    p.is_file()
+        && p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "iso" | "img" | "udf"))
+}
+
+fn build_tree(
+    paths: &[std::path::PathBuf],
+    a: &crate::FsArgs,
+) -> Result<burno_fs::IsoImage, Box<dyn std::error::Error>> {
+    let mut root = burno_fs::Dir::new();
+    let single_dir = paths.len() == 1 && paths[0].is_dir() && !a.keep_folder;
+    if single_dir {
+        root.add_contents(&paths[0])?;
+    } else {
+        for p in paths {
+            root.add_path(p)?;
+        }
+    }
+    let label = a.label.clone().unwrap_or_else(|| {
+        if single_dir {
+            paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "BURNO".into())
+        } else {
+            "BURNO".into()
+        }
+    });
+    let boot = (a.boot.is_some() || a.efi.is_some()).then(|| burno_fs::BootOptions {
+        bios: a.boot.clone().map(|image| burno_fs::BiosBoot {
+            image,
+            load_sectors: a.boot_load_size,
+            info_table: a.boot_info_table,
+        }),
+        efi: a.efi.clone(),
+    });
+    let o = burno_fs::IsoOptions { volume_id: label, joliet: !a.no_joliet, boot, ..Default::default() };
+    Ok(burno_fs::iso9660::build(&root, &o)?)
+}
+
+fn input(paths: &[std::path::PathBuf], a: &crate::FsArgs) -> Result<Input, Box<dyn std::error::Error>> {
+    if paths.len() == 1 && is_image(&paths[0]) {
+        let iso = burno_image::Iso::open(&paths[0])?;
+        let label = iso.label.clone();
+        return Ok(Input { src: Box::new(iso), label, summary: None });
+    }
+    let img = build_tree(paths, a)?;
+    let summary = format!(
+        "{} files, {} folders, ISO 9660 + {}",
+        img.files,
+        img.dirs - 1,
+        if a.no_joliet { "no Joliet" } else { "Joliet" }
+    );
+    Ok(Input { label: Some(img.volume_id.clone()), summary: Some(summary), src: Box::new(img) })
+}
+
+pub fn mkiso(path: &Path, paths: &[std::path::PathBuf], a: &crate::FsArgs, out: &mut dyn Write) -> Res {
+    let img = build_tree(paths, a)?;
+    let mut f = BufWriter::with_capacity(1 << 20, File::create(path)?);
+    let n = img.write_to(&mut f)?;
+    f.flush()?;
+    writeln!(out, "Wrote      {} ({} sectors, {} bytes), label {}", path.display(), img.sectors, n, img.volume_id)?;
+    writeln!(out, "Contents   {} files, {} folders", img.files, img.dirs - 1)?;
+    Ok(())
+}
+
 pub fn burn<T: ScsiTransport + 'static>(
     mut d: Drive<T>,
-    image: &Path,
+    paths: &[std::path::PathBuf],
+    fs: &crate::FsArgs,
     o: burno_core::burn::BurnOptions,
     dry_run: bool,
     out: &mut dyn Write,
 ) -> Res {
-    let src = burno_image::Iso::open(image)?;
-    let plan = d.plan_burn(src.len, &o)?;
+    let src = input(paths, fs)?;
+    let plan = d.plan_burn(src.src.len_bytes(), &o)?;
     writeln!(
         out,
         "Plan       {:?}: {} blocks ({} written) at LBA {}, {} free on {}",
@@ -192,11 +265,14 @@ pub fn burn<T: ScsiTransport + 'static>(
     if let Some(l) = &src.label {
         writeln!(out, "Label      {l}")?;
     }
+    if let Some(s) = &src.summary {
+        writeln!(out, "Contents   {s}")?;
+    }
     if dry_run {
         return Ok(());
     }
     let ox = one_x(&mut d);
-    let job = Job::spawn(move |ctx| d.burn(&src, &o, ctx));
+    let job = Job::spawn(move |ctx| d.burn(src.src.as_ref(), &o, ctx));
     let r = run_job(job, ox)?;
     let what = if r.test { "Simulated" } else { "Burned" };
     writeln!(out, "{what:<10} {} blocks in {:.1}s", r.plan.blocks, r.elapsed.as_secs_f64())?;

@@ -73,9 +73,14 @@ enum Cmd {
         target: String,
     },
     /// Write an ISO/UDF image to a CD, DVD or BD
+    /// Burn an image file, or files and folders (built into ISO 9660 + Joliet on the fly)
     Burn {
         drive: String,
-        image: std::path::PathBuf,
+        /// One .iso/.img file, or any number of files and folders
+        #[arg(required = true)]
+        paths: Vec<std::path::PathBuf>,
+        #[command(flatten)]
+        fs: FsArgs,
         /// Write speed in x (default: maximum)
         #[arg(long)]
         speed: Option<f64>,
@@ -100,6 +105,14 @@ enum Cmd {
         /// Show what would be written and stop
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Build an ISO 9660 + Joliet image from files and folders
+    Mkiso {
+        out: std::path::PathBuf,
+        #[arg(required = true)]
+        paths: Vec<std::path::PathBuf>,
+        #[command(flatten)]
+        fs: FsArgs,
     },
     /// Erase a CD-RW or DVD-RW (quick by default)
     Erase {
@@ -181,7 +194,7 @@ where
                 ops::hash_disc(open(p, &resolve(p, target)?)?, out)
             }
         }
-        Cmd::Burn { drive, image, speed, test, multisession, no_verify, no_bufe, no_opc, incremental, dry_run } => {
+        Cmd::Burn { drive, paths, fs, speed, test, multisession, no_verify, no_bufe, no_opc, incremental, dry_run } => {
             let o = burno_core::burn::BurnOptions {
                 speed_x: *speed,
                 test: *test,
@@ -191,8 +204,9 @@ where
                 opc: !no_opc,
                 incremental: *incremental,
             };
-            ops::burn(open(p, &resolve(p, drive)?)?, image, o, *dry_run, out)
+            ops::burn(open(p, &resolve(p, drive)?)?, paths, fs, o, *dry_run, out)
         }
+        Cmd::Mkiso { out: path, paths, fs } => ops::mkiso(path, paths, fs, out),
         Cmd::Erase { drive, full } => ops::erase(open(p, &resolve(p, drive)?)?, *full, out),
         Cmd::Format { drive, full } => ops::format(open(p, &resolve(p, drive)?)?, *full, out),
         Cmd::Speed { drive, speed } => {
@@ -203,6 +217,32 @@ where
             Ok(())
         }
     }
+}
+
+/// File-system options for burning files and folders.
+#[derive(clap::Args, Debug, Clone, Default)]
+pub(crate) struct FsArgs {
+    /// Volume label (default: name of the single folder given, else BURNO)
+    #[arg(long)]
+    label: Option<String>,
+    /// BIOS El Torito boot image, path inside the disc (e.g. isolinux/isolinux.bin)
+    #[arg(long)]
+    boot: Option<String>,
+    /// Patch an isolinux boot info table into the BIOS boot image
+    #[arg(long, requires = "boot")]
+    boot_info_table: bool,
+    /// 512-byte sectors loaded by the BIOS (no emulation)
+    #[arg(long, default_value_t = 4, requires = "boot")]
+    boot_load_size: u16,
+    /// UEFI El Torito boot image (FAT image), path inside the disc (e.g. boot/efiboot.img)
+    #[arg(long)]
+    efi: Option<String>,
+    /// Primary ISO 9660 names only (no Joliet long names)
+    #[arg(long)]
+    no_joliet: bool,
+    /// Put the contents of a single folder at the disc root (default) or the folder itself
+    #[arg(long)]
+    keep_folder: bool,
 }
 
 pub(crate) fn open<P: Platform>(p: &P, id: &DriveId) -> Result<Drive<LoggingTransport<P::Transport>>, MmcError> {
@@ -382,6 +422,62 @@ mod tests {
     }
 
     #[test]
+    fn mkiso_and_burn_folder() {
+        let dir = std::env::temp_dir().join(format!("burno-cli-m6-{}", std::process::id()));
+        let src = dir.join("My Photos");
+        std::fs::create_dir_all(src.join("2026/December")).unwrap();
+        std::fs::write(src.join("readme.txt"), b"hi").unwrap();
+        std::fs::write(src.join("2026/December/beach day.jpg"), vec![9u8; 70_000]).unwrap();
+        let iso = dir.join("out.iso");
+        let mut v = Vec::new();
+        run(
+            &SimPlatform::default(),
+            &Cmd::Mkiso { out: iso.clone(), paths: vec![src.clone()], fs: FsArgs::default() },
+            &mut v,
+        )
+        .unwrap();
+        let s = String::from_utf8(v).unwrap();
+        assert!(s.contains("label MY_PHOTOS") && s.contains("2 files, 2 folders"), "{s}");
+        let mut f = std::fs::File::open(&iso).unwrap();
+        let vol = burno_fs::reader::open(&mut f, true).unwrap();
+        let all = burno_fs::reader::walk(&mut f, &vol).unwrap();
+        let jpg = all.iter().find(|e| e.path == "2026/December/beach day.jpg").unwrap();
+        assert_eq!(burno_fs::reader::read_file(&mut f, jpg).unwrap(), vec![9u8; 70_000]);
+
+        let disc = dir.join("dvd.img");
+        let spec = burno_image::VirtualSpec::parse(&format!("dvd+r:{}", disc.display()));
+        let vp = burno_image::VirtualPlatform::new(&[spec]).unwrap();
+        let mut v = Vec::new();
+        let c = Cmd::Burn {
+            drive: "0".into(),
+            paths: vec![src.clone()],
+            fs: FsArgs { label: Some("Holiday".into()), ..Default::default() },
+            speed: None,
+            test: false,
+            multisession: false,
+            no_verify: false,
+            no_bufe: false,
+            no_opc: false,
+            incremental: false,
+            dry_run: false,
+        };
+        run(&vp, &c, &mut v).unwrap();
+        let s = String::from_utf8(v).unwrap();
+        assert!(
+            s.contains("Label      HOLIDAY") && s.contains("Contents   2 files") && s.contains("Verify     OK"),
+            "{s}"
+        );
+        drop(vp);
+        let mut f = std::fs::File::open(&disc).unwrap();
+        let vol = burno_fs::reader::open(&mut f, true).unwrap();
+        assert_eq!(vol.volume_id, "HOLIDAY");
+        let all = burno_fs::reader::walk(&mut f, &vol).unwrap();
+        let r = all.iter().find(|e| e.path == "readme.txt").unwrap();
+        assert_eq!(burno_fs::reader::read_file(&mut f, r).unwrap(), b"hi");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn burn_virtual_blank() {
         let dir = std::env::temp_dir().join(format!("burno-cli-m3-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -396,7 +492,8 @@ mod tests {
                 let mut v = Vec::new();
                 let c = Cmd::Burn {
                     drive: "0".into(),
-                    image: src.clone(),
+                    paths: vec![src.clone()],
+                    fs: FsArgs::default(),
                     speed: Some(8.0),
                     test: false,
                     multisession: false,

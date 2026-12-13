@@ -90,6 +90,7 @@ name = "burno-cli"
 version = "0.0.1"
 dependencies = [
  "burno-core",
+ "burno-fs",
  "burno-image",
  "burno-platform-win",
  "clap",
@@ -105,6 +106,14 @@ dependencies = [
  "log",
  "md-5",
  "sha2",
+]
+
+[[package]]
+name = "burno-fs"
+version = "0.0.1"
+dependencies = [
+ "burno-core",
+ "log",
 ]
 
 [[package]]
