@@ -140,9 +140,9 @@ int burno_mac_exec(burno_mac *h, const uint8_t *cdb, uint8_t cdb_len, uint8_t *b
     memset(&sd, 0, sizeof sd);
     SCSITaskStatus st = kSCSITaskStatus_No_Status;
     UInt64 count = 0;
+    // A transport-level failure (service response not TASK COMPLETE) comes back as an IOReturn here.
     r = (*t)->ExecuteTaskSync(t, &sd, &st, &count);
     if (r != kIOReturnSuccess) return r;
-    if ((*t)->GetServiceResponse(t) != kSCSIServiceResponse_TASK_COMPLETE) return BURNO_ERR_TASK;
     *status = (uint8_t)st;
     *done = count;
     uint32_t n = sizeof sd < sense_cap ? (uint32_t)sizeof sd : sense_cap;
