@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 burno-core.workspace = true
 burno-image.workspace = true
+burno-fs.workspace = true
 ctrlc = "3"
 log.workspace = true
 clap = { version = "4", features = ["derive"] }

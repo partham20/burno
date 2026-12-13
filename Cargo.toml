@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/image", "crates/platform-win", "crates/cli"]
+members = ["crates/core", "crates/image", "crates/fs", "crates/platform-win", "crates/cli"]
 
 [workspace.package]
 version = "0.0.1"
@@ -13,6 +13,7 @@ rust-version = "1.85"
 burno-core = { path = "crates/core" }
 burno-platform-win = { path = "crates/platform-win" }
 burno-image = { path = "crates/image" }
+burno-fs = { path = "crates/fs" }
 log = "0.4"
 sha2 = "0.10"
 md-5 = "0.10"

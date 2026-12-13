@@ -87,3 +87,14 @@ medium (type + MID if known), Windows version, admin or not, and attach the `--t
 | 6 | DVD+RW `burno format E:` then burn | burn OK, readable in another drive | ☐ |
 | 7 | new BD-RE quick format | finishes in minutes; burn OK | ☐ |
 | 8 | BD-RE `--full` | certification runs, progress shown (note time) | ☐ |
+
+## M6 — files and folders
+| # | Test | Expected | Result |
+|---|---|---|---|
+| 1 | `burno mkiso x.iso <folder>`, mount in Windows | long names, folder tree and file contents match | ☐ |
+| 2 | `burno burn E: <folder>` on DVD+R | verify OK; Explorer shows Joliet names | ☐ |
+| 3 | same disc on Linux (`mount`) | Joliet names visible (no Rock Ridge yet) | ☐ |
+| 4 | folder with a 5 GB file on DVD+R DL / BD-R | multi-extent file copies back with same hash on Windows and Linux | ☐ |
+| 5 | Debian/Ubuntu ISO extracted, rebuilt with `--boot isolinux/isolinux.bin --boot-info-table --efi boot/grub/efi.img` (paths as in that ISO) | boots in BIOS mode on real PC or VM from the burned disc | ☐ |
+| 6 | same disc, UEFI | boots in UEFI mode | ☐ |
+| 7 | 1000-file folder on CD-R | SAO, verify OK, all files readable | ☐ |
