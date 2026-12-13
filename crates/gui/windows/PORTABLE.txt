@@ -1,0 +1,11 @@
+BurnO portable
+
+Run burno-gui.exe (desktop app) or burno.exe (command line) from this folder.
+The file "burno-portable" keeps settings and the app's WebView data in burno-data\ next to it.
+
+Explorer menu (optional, per user, no admin rights):
+  burno-gui.exe --register-explorer     adds "Add to BurnO disc", "Burn image with BurnO" and .burno files
+  burno-gui.exe --unregister-explorer   removes them again (do this before deleting the folder)
+
+Updates: the portable build does not update itself. Download the new zip from the releases page.
+Raw drive access (SPTI) may need the app to run as Administrator on some systems.

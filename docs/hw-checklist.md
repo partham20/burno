@@ -194,3 +194,17 @@ medium (type + MID if known), Windows version, admin or not, and attach the `--t
 | 7 | Save project, close, drop the .burno file on the window | same files and settings come back | ☐ |
 | 8 | Scan tab on a scratched CD | chart shows C2 where ODC/QPxTool shows C2 | ☐ |
 | 9 | Erase a CD-RW / format a BD-RE from the app | confirmation, then the disc is blank / formatted | ☐ |
+
+## M15 — Explorer menu, portable, installer, updates
+| # | Test | Expected | Result |
+|---|---|---|---|
+| 1 | Run the NSIS installer as a normal user (Windows 10 and 11) | installs without admin; Start menu entry; `burno.exe` in the install folder | ☐ |
+| 2 | Right-click 3 files in Explorer → Add to BurnO disc | one window, all 3 in the Data list | ☐ |
+| 3 | Right-click a folder → Add to BurnO disc while the app is open | added to the open window, window comes to front | ☐ |
+| 4 | Right-click an .iso → Burn image with BurnO | Image tab with that file; the .iso default program unchanged | ☐ |
+| 5 | Double-click a saved .burno | app opens the project | ☐ |
+| 6 | Uninstall | menu entries and .burno association gone | ☐ |
+| 7 | Portable zip on a USB stick; run, scan a disc | `burno-data\` created beside the exe; nothing in %LOCALAPPDATA%\io.github.partham20.burno | ☐ |
+| 8 | Portable `--register-explorer` then `--unregister-explorer` | menu appears, then disappears | ☐ |
+| 9 | Signed build N installed, draft N+1 published | Check for updates offers N+1; install verifies, restarts on N+1 | ☐ |
+| 10 | Tamper with the published installer (or .sig) | update refused with a signature error | ☐ |

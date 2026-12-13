@@ -22,6 +22,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", optional = true, features = [] }
 tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-single-instance = { version = "2", optional = true }
+tauri-plugin-updater = { version = "2", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Registry", "Win32_UI_Shell"] }
 
 [build-dependencies]
 tauri-build = { version = "2", optional = true }
@@ -29,4 +34,9 @@ tauri-build = { version = "2", optional = true }
 [features]
 default = []
 # The desktop app. Off by default so `cargo test --workspace` needs no WebView libraries.
-app = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:tauri-build", "burno-cli/net"]
+app = [
+  "dep:tauri",
+  "dep:tauri-plugin-dialog",
+  "dep:tauri-plugin-single-instance",
+  "dep:tauri-plugin-updater",
+  "dep:tauri-build", "burno-cli/net"]

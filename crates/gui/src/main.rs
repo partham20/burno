@@ -1,8 +1,10 @@
 //! BurnO desktop app: Tauri shell over the job queue.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use burno_gui::launch::{self, Launch, Startup};
 use burno_gui::project::{shell_line, ProjectFile};
 use burno_gui::queue::{Progress, Queue, Sink, Task};
+use burno_gui::{portable, shell};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -40,6 +42,13 @@ struct App {
     queue: Queue,
     /// "native", "mock" or "virtual"
     mode: Mutex<(String, Vec<String>)>,
+    /// Start-up and second-instance requests the UI has not picked up yet.
+    pending: Mutex<Vec<Launch>>,
+    /// Portable data folder, when running portable.
+    portable: Option<PathBuf>,
+    /// The build carries an updater key and endpoint, and is not portable.
+    updates: bool,
+    update: tauri::async_runtime::Mutex<Option<tauri_plugin_updater::Update>>,
 }
 
 impl App {
@@ -185,7 +194,10 @@ fn load_project(path: PathBuf) -> R<ProjectFile> {
 /// A fresh path for a scan's CSV.
 #[tauri::command]
 fn scan_csv_path(app: AppHandle) -> R<String> {
-    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+    let dir = match &app.state::<App>().portable {
+        Some(p) => p.join("cache"),
+        None => app.path().app_cache_dir().map_err(|e| e.to_string())?,
+    };
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
     Ok(dir.join(format!("scan-{t}.csv")).to_string_lossy().into_owned())
@@ -200,40 +212,147 @@ fn read_csv(path: PathBuf) -> R<String> {
     std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Requests from Explorer, a `.burno` double-click or a second instance, oldest first.
+#[tauri::command]
+fn launch_take(app: State<App>) -> Vec<Launch> {
+    std::mem::take(&mut *app.pending.lock().unwrap())
+}
+
+#[derive(Serialize)]
+struct UpdateInfo {
+    version: String,
+    enabled: bool,
+    portable: bool,
+}
+
+#[tauri::command]
+fn update_info(app: AppHandle, st: State<App>) -> UpdateInfo {
+    UpdateInfo { version: app.package_info().version.to_string(), enabled: st.updates, portable: st.portable.is_some() }
+}
+
+#[derive(Serialize)]
+struct Available {
+    version: String,
+    notes: Option<String>,
+}
+
+/// Ask the release feed for a newer, signed build.
+#[tauri::command]
+async fn update_check(app: AppHandle, st: State<'_, App>) -> R<Option<Available>> {
+    use tauri_plugin_updater::UpdaterExt;
+    if !st.updates {
+        return Err(if st.portable.is_some() {
+            "portable build: download the new zip from the releases page".into()
+        } else {
+            "this build has no update key (local or CI test build)".into()
+        });
+    }
+    let u = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+    let out = u.as_ref().map(|u| Available { version: u.version.clone(), notes: u.body.clone() });
+    *st.update.lock().await = u;
+    Ok(out)
+}
+
+/// Download, verify the signature, install and restart.
+#[tauri::command]
+async fn update_install(app: AppHandle, st: State<'_, App>) -> R<()> {
+    let Some(u) = st.update.lock().await.take() else {
+        return Err("no update checked".into());
+    };
+    u.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    app.restart();
+}
+
 fn main() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
-            let queue = Queue::new(Arc::new(Ui(app.handle().clone())));
-            // BURNO_GUI_SOURCE=mock starts on the simulated drives (try-out and UI tests).
-            let mode = match std::env::var("BURNO_GUI_SOURCE").as_deref() {
-                Ok("mock") => {
-                    *queue.backend.lock().unwrap() = vec!["--mock".into()];
-                    "mock"
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let exe = std::env::current_exe().unwrap_or_default();
+    let first = match launch::parse(&args, &cwd) {
+        // Installer hooks and the portable build call these; no window is opened.
+        Startup::Register | Startup::Unregister => {
+            let r = if args[0] == "--register-explorer" { shell::register(&exe) } else { shell::unregister() };
+            if let Err(e) = r {
+                eprintln!("burno-gui: {e}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Startup::Run(l) => l,
+    };
+    let portable = portable::data_dir(&exe);
+    let ctx = tauri::generate_context!();
+    let updates = portable.is_none() && ctx.config().plugins.0.contains_key("updater");
+
+    let mut b = tauri::Builder::default()
+        // Must come first: a second start hands its arguments to this one and exits.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            let args: Vec<std::ffi::OsString> = argv.into_iter().skip(1).map(Into::into).collect();
+            if let Startup::Run(l) = launch::parse(&args, std::path::Path::new(&cwd)) {
+                if l != Launch::None {
+                    app.state::<App>().pending.lock().unwrap().push(l);
+                    let _ = app.emit("launch", ());
                 }
-                _ => "native",
-            };
-            app.manage(App { queue, mode: Mutex::new((mode.into(), Vec::new())) });
-            Ok(())
-        })
-        .invoke_handler(tauri::generate_handler![
-            backend_get,
-            backend_set,
-            drives,
-            quick,
-            enqueue,
-            enqueue_project,
-            enqueue_mkiso,
-            preview,
-            command_line,
-            cancel,
-            clear_finished,
-            tasks,
-            save_project,
-            load_project,
-            scan_csv_path,
-            read_csv
-        ])
-        .run(tauri::generate_context!())
-        .expect("BurnO failed to start");
+            }
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init());
+    if updates {
+        b = b.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    b.setup(move |app| {
+        let queue = Queue::new(Arc::new(Ui(app.handle().clone())));
+        // BURNO_GUI_SOURCE=mock starts on the simulated drives (try-out and UI tests).
+        let mode = match std::env::var("BURNO_GUI_SOURCE").as_deref() {
+            Ok("mock") => {
+                *queue.backend.lock().unwrap() = vec!["--mock".into()];
+                "mock"
+            }
+            _ => "native",
+        };
+        let pending = if first == Launch::None { vec![] } else { vec![first.clone()] };
+        app.manage(App {
+            queue,
+            mode: Mutex::new((mode.into(), Vec::new())),
+            pending: Mutex::new(pending),
+            portable: portable.clone(),
+            updates,
+            update: Default::default(),
+        });
+        // The window is made here so a portable build keeps its WebView data beside the exe.
+        let cfg =
+            app.config().app.windows.iter().find(|w| w.label == "main").cloned().ok_or("no main window in config")?;
+        let mut w = tauri::WebviewWindowBuilder::from_config(app, &cfg)?;
+        if let Some(p) = &portable {
+            w = w.data_directory(p.join("webview"));
+        }
+        w.build()?;
+        Ok(())
+    })
+    .invoke_handler(tauri::generate_handler![
+        backend_get,
+        backend_set,
+        drives,
+        quick,
+        enqueue,
+        enqueue_project,
+        enqueue_mkiso,
+        preview,
+        command_line,
+        cancel,
+        clear_finished,
+        tasks,
+        save_project,
+        load_project,
+        scan_csv_path,
+        read_csv,
+        launch_take,
+        update_info,
+        update_check,
+        update_install
+    ])
+    .run(ctx)
+    .expect("BurnO failed to start");
 }
