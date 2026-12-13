@@ -31,6 +31,9 @@ burno-platform-win.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 burno-platform-linux.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+burno-platform-mac.workspace = true
+
 [features]
 default = ["net"]
 # AccurateRip online lookups

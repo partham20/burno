@@ -1,0 +1,15 @@
+[package]
+name = "burno-platform-mac"
+description = "BurnO macOS platform: IOKit SCSITask (MMC authoring device) transport and enumeration"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[dependencies]
+burno-core.workspace = true
+
+[build-dependencies]
+cc = "1"

@@ -322,9 +322,14 @@ fn native(cmd: &Cmd, out: &mut dyn Write) -> Res {
     run(&burno_platform_linux::LinuxPlatform, cmd, out)
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn native(cmd: &Cmd, out: &mut dyn Write) -> Res {
+    run(&burno_platform_mac::MacPlatform, cmd, out)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn native(_: &Cmd, _: &mut dyn Write) -> Res {
-    Err("no native drive access on this OS yet (Windows and Linux only); try --mock".into())
+    Err("no native drive access on this OS yet (Windows, Linux and macOS only); try --mock".into())
 }
 
 fn run<P: Platform>(p: &P, cmd: &Cmd, out: &mut dyn Write) -> Res
@@ -548,9 +553,14 @@ fn native_rows() -> Res<Vec<DriveRow>> {
     drive_rows(&burno_platform_linux::LinuxPlatform)
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
 fn native_rows() -> Res<Vec<DriveRow>> {
-    Err("no native drive access on this OS yet (Windows and Linux only); use the simulated drives".into())
+    drive_rows(&burno_platform_mac::MacPlatform)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn native_rows() -> Res<Vec<DriveRow>> {
+    Err("no native drive access on this OS yet (Windows, Linux and macOS only); use the simulated drives".into())
 }
 
 fn drives<P: Platform>(p: &P, out: &mut dyn Write) -> Res {

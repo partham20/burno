@@ -402,6 +402,7 @@ dependencies = [
  "burno-fs",
  "burno-image",
  "burno-platform-linux",
+ "burno-platform-mac",
  "burno-platform-win",
  "clap",
  "ctrlc",
@@ -456,6 +457,14 @@ version = "0.0.1"
 dependencies = [
  "burno-core",
  "libc",
+]
+
+[[package]]
+name = "burno-platform-mac"
+version = "0.0.1"
+dependencies = [
+ "burno-core",
+ "cc",
 ]
 
 [[package]]
