@@ -1,0 +1,97 @@
+# Windows installer, portable zip and update feed.
+# - Pull requests touching the app: build everything unsigned, upload as a CI artifact (nothing is published).
+# - Tag v*: same build, signed for the updater when the signing secrets exist, attached to a DRAFT
+#   GitHub release. Nothing reaches users until the draft is published by hand.
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths: ["crates/gui/**", ".github/workflows/release.yml"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && secrets.TAURI_UPDATER_PUBKEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Version
+        id: v
+        shell: bash
+        run: |
+          v=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="burno-gui") | .version')
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* && "${GITHUB_REF_NAME#v}" != "$v" ]]; then
+            echo "tag $GITHUB_REF_NAME does not match workspace version $v"; exit 1
+          fi
+
+      - name: Build CLI
+        run: cargo build --release --locked -p burno-cli
+
+      - name: Updater config (only with signing secrets)
+        if: env.HAS_KEY == 'true'
+        shell: bash
+        env:
+          PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+        run: |
+          jq -n --arg k "$PUBKEY" '{bundle:{createUpdaterArtifacts:true},plugins:{updater:{pubkey:$k,requireSignedVersion:true,
+            endpoints:["https://github.com/partham20/burno/releases/latest/download/latest.json"]}}}' > crates/gui/updater.conf.json
+
+      - name: Build app and installer
+        working-directory: crates/gui
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          extra=()
+          [ -f updater.conf.json ] && extra=(--config updater.conf.json)
+          npx --yes @tauri-apps/cli@2 build --ci --config tauri.release.conf.json "${extra[@]}" --features app
+
+      - name: Package
+        shell: bash
+        run: |
+          v=${{ steps.v.outputs.version }}
+          mkdir -p dist/portable
+          cp target/release/burno-gui.exe target/release/burno.exe LICENSE dist/portable/
+          : > dist/portable/burno-portable
+          cp crates/gui/windows/PORTABLE.txt dist/portable/
+          (cd dist/portable && 7z a -bd ../BurnO_${v}_x64-portable.zip . > /dev/null)
+          cp target/release/bundle/nsis/*-setup.exe dist/
+          if [ "$HAS_KEY" = true ]; then
+            setup=$(basename dist/*-setup.exe)
+            cp target/release/bundle/nsis/*-setup.exe.sig dist/
+            jq -n --arg v "$v" --arg d "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --rawfile s "dist/$setup.sig" \
+              --arg u "https://github.com/partham20/burno/releases/download/v$v/$setup" \
+              '{version:$v,pub_date:$d,notes:"See the release notes on GitHub.",platforms:{"windows-x86_64":{signature:$s,url:$u}}}' > dist/latest.json
+          fi
+          (cd dist && sha256sum *.exe *.zip > SHA256SUMS)
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: burno-release-windows-x64
+          path: dist/*
+
+      - name: Draft release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=(dist/*.exe dist/*.zip dist/SHA256SUMS)
+          [ -f dist/latest.json ] && files+=(dist/latest.json dist/*.sig)
+          gh release create "$GITHUB_REF_NAME" --draft --title "BurnO $GITHUB_REF_NAME" \
+            --notes "Draft built by CI. Real-drive checks: docs/hw-checklist.md." "${files[@]}"

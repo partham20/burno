@@ -568,9 +568,38 @@ function wire() {
     }
   });
 
+  // Explorer menu, .burno double-click, or a second start of the app
+  T.event.listen('launch', () => takeLaunch().catch(fail));
+
+  on('upd-check', 'click', async () => {
+    $('upd-msg').textContent = 'Checking…';
+    $('upd-install').classList.add('hidden');
+    try {
+      const u = await invoke('update_check');
+      $('upd-msg').textContent = u ? `BurnO ${u.version} is available. ${u.notes || ''}` : 'This is the newest version.';
+      $('upd-install').classList.toggle('hidden', !u);
+    } catch (e) {
+      $('upd-msg').textContent = String(e);
+    }
+  });
+  on('upd-install', 'click', async () => {
+    if ([...state.tasks.values()].some((r) => ['queued', 'running'].includes(r.task?.state))) return log('Wait for the queue to finish before updating.', 'warn');
+    if (!(await dialog.ask('Download, check the signature, install and restart BurnO?', { title: 'Update BurnO' }))) return;
+    $('upd-msg').textContent = 'Downloading…';
+    await invoke('update_install');
+  });
+
   T.event.listen('task', (e) => onTask(e.payload));
   T.event.listen('progress', (e) => onProgress(e.payload));
   T.event.listen('line', (e) => onLine(e.payload));
+}
+
+async function takeLaunch() {
+  for (const l of await invoke('launch_take')) {
+    if (l.kind === 'project') applyProject(await invoke('load_project', { path: l.paths }));
+    else if (l.kind === 'image') { showTab('image'); setImage(l.paths); }
+    else if (l.kind === 'data') { showTab('data'); addPaths('data', l.paths); }
+  }
 }
 
 async function start() {
@@ -585,6 +614,9 @@ async function start() {
   renderData();
   renderAudio();
   showTab('data');
+  const u = await invoke('update_info');
+  $('upd-ver').textContent = `BurnO ${u.version}${u.portable ? ' (portable)' : ''}`;
+  await takeLaunch();
 }
 
 start().catch(fail);
