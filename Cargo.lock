@@ -401,6 +401,7 @@ dependencies = [
  "burno-core",
  "burno-fs",
  "burno-image",
+ "burno-platform-linux",
  "burno-platform-win",
  "clap",
  "ctrlc",
@@ -447,6 +448,14 @@ version = "0.0.1"
 dependencies = [
  "burno-core",
  "log",
+]
+
+[[package]]
+name = "burno-platform-linux"
+version = "0.0.1"
+dependencies = [
+ "burno-core",
+ "libc",
 ]
 
 [[package]]

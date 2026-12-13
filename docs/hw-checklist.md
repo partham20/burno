@@ -208,3 +208,15 @@ medium (type + MID if known), Windows version, admin or not, and attach the `--t
 | 8 | Portable `--register-explorer` then `--unregister-explorer` | menu appears, then disappears | ☐ |
 | 9 | Signed build N installed, draft N+1 published | Check for updates offers N+1; install verifies, restarts on N+1 | ☐ |
 | 10 | Tamper with the published installer (or .sig) | update refused with a signature error | ☐ |
+
+## M16 — Linux (SG_IO)
+| # | Test | Expected | Result |
+|---|---|---|---|
+| 1 | `burno drives` as a user in the `cdrom`/`optical` group (SATA drive and a USB drive) | both listed as sr0/sr1 with vendor/model and disc | ☐ |
+| 2 | same as a user not in the group | clear permission message naming the device | ☐ |
+| 3 | `burno info sr0` with a pressed CD, a DVD±R and a BD-R | same report as on Windows for the same disc | ☐ |
+| 4 | Burn an ISO to DVD+R with verify | burn and verify OK; `mount` shows the files | ☐ |
+| 5 | Burn while the disc of another session is auto-mounted | warning names the mount point; burn still OK or clean error | ☐ |
+| 6 | Audio CD (SAO + CD-Text) and a rip with C2 | as on Windows; note any EPERM opcode | ☐ |
+| 7 | Desktop app on Linux (WebKitGTK), native drives | drives listed, burn runs with progress | ☐ |
+| 8 | Note `/sys/class/block/srN/queue/max_sectors_kb` and burn speed | no transfer-length errors at full speed | ☐ |
