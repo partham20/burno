@@ -59,7 +59,14 @@ pub fn is_dl(profile: u16) -> bool {
 ///   and leave L1 no larger than L0 (`blocks - l0 <= l0`).
 /// * auto: images that fit on L0 keep the default; larger ones are split in the middle, rounded up
 ///   to the ECC block (same rule as growisofs).
-pub fn choose_break(blocks: u32, lb: &LayerBoundary, requested: Option<u32>) -> Result<Option<u32>, MmcError> {
+/// * `candidates` (sorted; e.g. DVD-Video cell starts): when not empty, the auto break is the first
+///   ECC-aligned candidate that keeps L1 ≤ L0 and fits on L0; an error when none does.
+pub fn choose_break(
+    blocks: u32,
+    lb: &LayerBoundary,
+    requested: Option<u32>,
+    candidates: &[u32],
+) -> Result<Option<u32>, MmcError> {
     let bad = |m: String| Err(MmcError::Invalid(m));
     if let Some(r) = requested {
         if r == 0 || r % ECC != 0 {
@@ -78,6 +85,17 @@ pub fn choose_break(blocks: u32, lb: &LayerBoundary, requested: Option<u32>) -> 
     }
     if blocks <= lb.l0 || lb.fixed {
         return Ok(None);
+    }
+    if !candidates.is_empty() {
+        let min = blocks.div_ceil(2);
+        return match candidates.iter().find(|&&c| c % ECC == 0 && c >= min && c <= lb.l0) {
+            Some(&c) => Ok(Some(c)),
+            None => bad(format!(
+                "no cell boundary between blocks {min} and {} is a multiple of {ECC}; give --layer-break to split \
+                 inside a cell (playback may pause there)",
+                lb.l0
+            )),
+        };
     }
     Ok(Some(blocks.div_ceil(2).div_ceil(ECC) * ECC))
 }
@@ -113,15 +131,20 @@ mod tests {
     #[test]
     fn choose() {
         let lb = LayerBoundary { l0: 2_086_912, fixed: false };
-        assert_eq!(choose_break(1_000_000, &lb, None).unwrap(), None);
-        assert_eq!(choose_break(3_000_001, &lb, None).unwrap(), Some(1_500_016));
-        assert_eq!(choose_break(3_000_000, &lb, Some(1_600_000)).unwrap(), Some(1_600_000));
-        assert!(choose_break(3_000_000, &lb, Some(1_400_000)).is_err()); // L1 > L0
-        assert!(choose_break(3_000_000, &lb, Some(1_600_001)).is_err()); // not ECC aligned
-        assert!(choose_break(3_000_000, &lb, Some(2_200_000)).is_err()); // past L0
+        assert_eq!(choose_break(1_000_000, &lb, None, &[]).unwrap(), None);
+        assert_eq!(choose_break(3_000_001, &lb, None, &[]).unwrap(), Some(1_500_016));
+        assert_eq!(choose_break(3_000_000, &lb, Some(1_600_000), &[]).unwrap(), Some(1_600_000));
+        assert!(choose_break(3_000_000, &lb, Some(1_400_000), &[]).is_err()); // L1 > L0
+        assert!(choose_break(3_000_000, &lb, Some(1_600_001), &[]).is_err()); // not ECC aligned
+        assert!(choose_break(3_000_000, &lb, Some(2_200_000), &[]).is_err()); // past L0
         let fixed = LayerBoundary { l0: 1_600_000, fixed: true };
-        assert_eq!(choose_break(3_000_000, &fixed, None).unwrap(), None);
-        assert!(choose_break(3_000_000, &fixed, Some(1_500_000)).is_err());
+        assert_eq!(choose_break(3_000_000, &fixed, None, &[]).unwrap(), None);
+        assert!(choose_break(3_000_000, &fixed, Some(1_500_000), &[]).is_err());
+        // Cell boundaries: first aligned one past the middle; none usable is an error.
+        let cells = [1_000_000, 1_499_999, 1_500_007, 1_500_032, 1_600_000];
+        assert_eq!(choose_break(3_000_000, &lb, None, &cells).unwrap(), Some(1_500_032));
+        assert!(choose_break(3_000_000, &lb, None, &cells[..3]).is_err());
+        assert_eq!(choose_break(1_000_000, &lb, None, &cells).unwrap(), None);
         assert_eq!(LayerBoundary::parse(&fixed.encode()).unwrap(), fixed);
     }
 }

@@ -177,6 +177,17 @@ struct Input {
     summary: Option<String>,
     /// Session start the image was built for (multisession).
     start: Option<u32>,
+    /// What the video layout changed or found (printed before the burn).
+    notes: Vec<String>,
+    /// DVD-Video cell starts: where a double-layer break may go.
+    cells: Vec<u32>,
+}
+
+/// An image built from files.
+struct Built {
+    img: burno_fs::IsoImage,
+    notes: Vec<String>,
+    cells: Vec<u32>,
 }
 
 fn is_image(p: &Path) -> bool {
@@ -194,7 +205,7 @@ fn build_tree(
     a: &crate::FsArgs,
     prev: Option<Prev>,
     appendable: bool,
-) -> Result<burno_fs::IsoImage, Box<dyn std::error::Error>> {
+) -> Result<Built, Box<dyn std::error::Error>> {
     let mut new = burno_fs::Dir::new();
     let single_dir = paths.len() == 1 && paths[0].is_dir() && !a.keep_folder;
     if single_dir {
@@ -204,7 +215,7 @@ fn build_tree(
             new.add_path(p)?;
         }
     }
-    let (root, prev_label, start) = match prev {
+    let (mut root, prev_label, start) = match prev {
         Some((mut old, label, start)) => {
             old.overlay(new);
             (old, Some(label).filter(|l| !l.is_empty()), start)
@@ -226,22 +237,48 @@ fn build_tree(
         }),
         efi: a.efi.clone(),
     });
-    let udf = match &a.udf {
-        Some(r) => {
-            Some(burno_fs::UdfRev::parse(r).ok_or_else(|| format!("unknown UDF revision {r:?} (1.02 or 2.01)"))?)
-        }
+    let mut udf = match &a.udf {
+        Some(r) => Some(
+            burno_fs::UdfRev::parse(r)
+                .ok_or_else(|| format!("unknown UDF revision {r:?} (1.02, 2.01, 2.50 or 2.60)"))?,
+        ),
         None if start == 0 && !appendable && root.largest_file() >= 0xFFFF_F800 => Some(burno_fs::UdfRev::V102),
         None => None,
     };
+    let video = a.video.as_deref();
+    let (mut notes, mut order) = (Vec::new(), Vec::new());
+    if let Some(v) = video {
+        if start != 0 || appendable {
+            return Err("a video disc is written to a blank disc in one closed session".into());
+        }
+        if boot.is_some() {
+            return Err("a video disc cannot be bootable".into());
+        }
+        use burno_fs::UdfRev::*;
+        let (p, default, ok): (_, _, &[burno_fs::UdfRev]) = match v {
+            "dvd" => (burno_fs::video::dvd_video(&mut root)?, V102, &[V102]),
+            _ => (burno_fs::video::bd_video(&mut root)?, V250, &[V250, V260]),
+        };
+        let rev = udf.unwrap_or(default);
+        if !ok.contains(&rev) {
+            return Err(format!("--video {v} needs UDF {}", if v == "dvd" { "1.02" } else { "2.50 or 2.60" }).into());
+        }
+        udf = Some(rev);
+        notes = p.notes;
+        order = p.data_order;
+    }
     let o = burno_fs::IsoOptions {
         volume_id: label,
-        joliet: !a.no_joliet,
+        joliet: !a.no_joliet && video != Some("dvd"),
         boot,
         udf,
         start_lba: start,
+        data_order: order,
         ..Default::default()
     };
-    Ok(burno_fs::iso9660::build(&root, &o)?)
+    let img = burno_fs::iso9660::build(&root, &o)?;
+    let cells = if video == Some("dvd") { burno_fs::video::dvd_cell_starts(&root, &img.layout)? } else { Vec::new() };
+    Ok(Built { img, notes, cells })
 }
 
 fn input(
@@ -253,27 +290,53 @@ fn input(
     if paths.len() == 1 && is_image(&paths[0]) {
         let iso = burno_image::Iso::open(&paths[0])?;
         let label = iso.label.clone();
-        return Ok(Input { src: Box::new(iso), label, summary: None, start: None });
+        return Ok(Input {
+            src: Box::new(iso),
+            label,
+            summary: None,
+            start: None,
+            notes: Vec::new(),
+            cells: Vec::new(),
+        });
     }
-    let img = build_tree(paths, a, prev, appendable)?;
-    let fs = match (a.no_joliet, img.has_udf) {
-        (false, true) => "ISO 9660 + Joliet + UDF",
-        (false, false) => "ISO 9660 + Joliet",
-        (true, true) => "ISO 9660 + UDF",
-        (true, false) => "ISO 9660",
-    };
-    let summary = format!("{} files, {} folders, {fs}", img.files, img.dirs - 1);
+    let Built { img, notes, cells } = build_tree(paths, a, prev, appendable)?;
+    let summary = format!("{} files, {} folders, {}", img.files, img.dirs - 1, fs_name(&img, a));
     let start = (img.start_lba > 0).then_some(img.start_lba);
-    Ok(Input { label: Some(img.volume_id.clone()), summary: Some(summary), start, src: Box::new(img) })
+    Ok(Input { label: Some(img.volume_id.clone()), summary: Some(summary), start, src: Box::new(img), notes, cells })
+}
+
+fn fs_name(img: &burno_fs::IsoImage, a: &crate::FsArgs) -> String {
+    let joliet = !a.no_joliet && a.video.as_deref() != Some("dvd");
+    let mut s = String::from(if joliet { "ISO 9660 + Joliet" } else { "ISO 9660" });
+    if let Some(r) = img.udf {
+        s += &format!(" + UDF {}.{:02x}", r.bcd() >> 8, r.bcd() & 0xFF);
+    }
+    match a.video.as_deref() {
+        Some("dvd") => s.insert_str(0, "DVD-Video, "),
+        Some(_) => s.insert_str(0, "BD-Video, "),
+        None => {}
+    }
+    s
+}
+
+fn print_notes(notes: &[String], out: &mut dyn Write) -> Res {
+    for n in notes {
+        writeln!(out, "Note       {n}")?;
+    }
+    Ok(())
 }
 
 pub fn mkiso(path: &Path, paths: &[std::path::PathBuf], a: &crate::FsArgs, out: &mut dyn Write) -> Res {
-    let img = build_tree(paths, a, None, false)?;
+    let Built { img, notes, cells } = build_tree(paths, a, None, false)?;
+    print_notes(&notes, out)?;
     let mut f = BufWriter::with_capacity(1 << 20, File::create(path)?);
     let n = img.write_to(&mut f)?;
     f.flush()?;
     writeln!(out, "Wrote      {} ({} sectors, {} bytes), label {}", path.display(), img.sectors, n, img.volume_id)?;
-    writeln!(out, "Contents   {} files, {} folders", img.files, img.dirs - 1)?;
+    writeln!(out, "Contents   {} files, {} folders, {}", img.files, img.dirs - 1, fs_name(&img, a))?;
+    if !cells.is_empty() {
+        writeln!(out, "Cells      {} cell boundaries (layer break candidates)", cells.len())?;
+    }
     Ok(())
 }
 
@@ -320,6 +383,9 @@ pub fn burn<T: ScsiTransport + 'static>(
         }
     }
     let src = input(paths, fs, prev, !o.finalize)?;
+    print_notes(&src.notes, out)?;
+    let mut o = o;
+    o.layer_break_candidates = src.cells.clone();
     let plan = d.plan_burn(src.src.len_bytes(), &o)?;
     if let Some(s) = src.start {
         if s != plan.start {
@@ -381,7 +447,11 @@ pub fn burn_many<T: ScsiTransport + 'static>(
             return Err(format!("{n}: parallel burns need a blank disc in every drive").into());
         }
     }
-    let src = std::sync::Arc::new(input(paths, fs, None, !o.finalize)?.src);
+    let inp = input(paths, fs, None, !o.finalize)?;
+    print_notes(&inp.notes, out)?;
+    let mut o = o;
+    o.layer_break_candidates = inp.cells;
+    let src = std::sync::Arc::new(inp.src);
     let mut jobs = Vec::new();
     for (n, mut d) in ds {
         let plan = d.plan_burn(src.len_bytes(), &o).map_err(|e| format!("{n}: {e}"))?;

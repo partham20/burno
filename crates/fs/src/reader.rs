@@ -207,7 +207,29 @@ pub struct UdfVolume {
     pub revision: u16,
     pub partition_start: u32,
     pub partition_len: u32,
-    root: u32,
+    /// UDF 2.50+: extents (absolute sector, sectors) of the Metadata File, i.e. partition 1.
+    pub metadata: Option<Vec<(u32, u32)>>,
+    root: (u32, u16),
+}
+
+impl UdfVolume {
+    /// Absolute sector of logical block `block` in partition reference `part`.
+    fn map(&self, part: u16, block: u32) -> io::Result<u32> {
+        match (part, &self.metadata) {
+            (0, _) => Ok(self.partition_start + block),
+            (1, Some(ext)) => {
+                let mut b = block;
+                for &(at, n) in ext {
+                    if b < n {
+                        return Ok(at + b);
+                    }
+                    b -= n;
+                }
+                Err(bad("UDF: block past the end of the metadata partition"))
+            }
+            _ => Err(bad(&format!("UDF: unknown partition reference {part}"))),
+        }
+    }
 }
 
 /// Find the UDF volume of the session at `base` (anchor at base+256).
@@ -224,7 +246,11 @@ pub fn udf_open<R: Read + Seek>(r: &mut R, base: u32) -> io::Result<UdfVolume> {
                 part = Some((le32(&d[188..]), le32(&d[192..])));
             }
             6 => {
-                check_tag(&d[..446], vds + i, 6)?;
+                let mt_l = le32(&d[264..]) as usize;
+                if 440 + mt_l > d.len() {
+                    return Err(bad("UDF: partition map table too long"));
+                }
+                check_tag(&d[..440 + mt_l], vds + i, 6)?;
                 lvd = Some(d);
             }
             8 => break,
@@ -234,45 +260,98 @@ pub fn udf_open<R: Read + Seek>(r: &mut R, base: u32) -> io::Result<UdfVolume> {
     let (ps, pl) = part.ok_or_else(|| bad("UDF: no partition descriptor"))?;
     let lvd = lvd.ok_or_else(|| bad("UDF: no logical volume descriptor"))?;
     let revision = u16::from_le_bytes([lvd[216 + 24], lvd[216 + 25]]);
-    let fsd_block = le32(&lvd[252..]);
-    let fsd = udf_desc(r, ps + fsd_block, fsd_block, 256)?;
-    let label = crate::udf::decode_cs0(&fsd[112..112 + fsd[239] as usize]);
-    Ok(UdfVolume { label, revision, partition_start: ps, partition_len: pl, root: le32(&fsd[404..]) })
-}
-
-/// (file type, size, extents as absolute (lba, len)) of the File Entry at partition block `b`.
-type FeInfo = (u8, u64, Vec<(u32, u32)>);
-
-fn udf_fe<R: Read + Seek>(r: &mut R, v: &UdfVolume, b: u32) -> io::Result<FeInfo> {
-    let d = udf_desc(r, v.partition_start + b, b, 261)?;
-    let size = u64::from_le_bytes(d[56..64].try_into().unwrap());
-    let l_ea = le32(&d[168..]) as usize;
-    let l_ad = le32(&d[172..]) as usize;
-    if d[34] & 7 != 0 || 176 + l_ea + l_ad > d.len() {
-        return Err(bad("UDF: unsupported allocation descriptors"));
+    let mut v = UdfVolume {
+        label: String::new(),
+        revision,
+        partition_start: ps,
+        partition_len: pl,
+        metadata: None,
+        root: (0, 0),
+    };
+    // Partition maps: type 1 (this partition) and an optional type 2 metadata partition.
+    let (n_maps, mt_l) = (le32(&lvd[268..]), le32(&lvd[264..]) as usize);
+    let mut pos = 440;
+    for _ in 0..n_maps {
+        if pos + 2 > 440 + mt_l {
+            return Err(bad("UDF: bad partition map"));
+        }
+        let (ty, len) = (lvd[pos], lvd[pos + 1] as usize);
+        if ty == 2 && len == 64 && lvd[pos + 5..pos + 28].starts_with(b"*UDF Metadata Partition") {
+            let fe = le32(&lvd[pos + 40..]);
+            let (_, _, ads) = udf_fe(r, &v, 0, fe)?;
+            v.metadata = Some(
+                ads.iter()
+                    .map(|&(p, b, n)| Ok((v.map(p, b)?, n.div_ceil(SECTOR as u32))))
+                    .collect::<io::Result<_>>()?,
+            );
+        } else if ty != 1 {
+            return Err(bad("UDF: unsupported partition map (only physical + metadata)"));
+        }
+        pos += len.max(2);
     }
-    let ads = d[176 + l_ea..176 + l_ea + l_ad]
-        .chunks_exact(8)
-        .map(|a| (v.partition_start + le32(&a[4..]), le32(a) & 0x3FFF_FFFF))
-        .collect();
-    Ok((d[27], size, ads))
+    let (fsd_block, fsd_part) = (le32(&lvd[252..]), u16::from_le_bytes([lvd[256], lvd[257]]));
+    let fsd = udf_desc(r, v.map(fsd_part, fsd_block)?, fsd_block, 256)?;
+    v.label = crate::udf::decode_cs0(&fsd[112..112 + fsd[239] as usize]);
+    v.root = (le32(&fsd[404..]), u16::from_le_bytes([fsd[408], fsd[409]]));
+    Ok(v)
 }
 
-/// Walk a UDF tree written with short_ad File Entries (as BurnO writes it).
+/// (file type, size, extents as (partition, block, bytes)) of the (Extended) File Entry at
+/// block `b` of partition `part`.
+type FeInfo = (u8, u64, Vec<(u16, u32, u32)>);
+
+fn udf_fe<R: Read + Seek>(r: &mut R, v: &UdfVolume, part: u16, b: u32) -> io::Result<FeInfo> {
+    let d = read_at(r, v.map(part, b)?, SECTOR as usize)?;
+    let efe = u16::from_le_bytes([d[0], d[1]]) == 266;
+    check_tag(&d, b, if efe { 266 } else { 261 })?;
+    let size = u64::from_le_bytes(d[56..64].try_into().unwrap());
+    let (hdr, l_ea, l_ad) = if efe {
+        (216, le32(&d[208..]) as usize, le32(&d[212..]) as usize)
+    } else {
+        (176, le32(&d[168..]) as usize, le32(&d[172..]) as usize)
+    };
+    if hdr + l_ea + l_ad > d.len() {
+        return Err(bad("UDF: allocation descriptors past the entry"));
+    }
+    let ads = &d[hdr + l_ea..hdr + l_ea + l_ad];
+    let out = match d[34] & 7 {
+        0 => ads.chunks_exact(8).map(|a| (part, le32(&a[4..]), le32(a) & 0x3FFF_FFFF)).collect(),
+        1 => ads
+            .chunks_exact(16)
+            .map(|a| (u16::from_le_bytes([a[8], a[9]]), le32(&a[4..]), le32(a) & 0x3FFF_FFFF))
+            .collect(),
+        _ => return Err(bad("UDF: unsupported allocation descriptors")),
+    };
+    Ok((d[27], size, out))
+}
+
+/// Read `len` bytes starting at block `block` of partition `part`, sector by sector.
+fn read_blocks<R: Read + Seek>(r: &mut R, v: &UdfVolume, part: u16, block: u32, len: u32) -> io::Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(len as usize);
+    for i in 0..len.div_ceil(SECTOR as u32) {
+        out.extend(read_at(r, v.map(part, block + i)?, SECTOR as usize)?);
+    }
+    out.truncate(len as usize);
+    Ok(out)
+}
+
+/// Walk a UDF tree written with short_ad/long_ad (Extended) File Entries (as BurnO writes it).
 pub fn udf_walk<R: Read + Seek>(r: &mut R, v: &UdfVolume) -> io::Result<Vec<Entry>> {
     let mut out = Vec::new();
     let mut stack = vec![(String::new(), v.root)];
-    while let Some((path, fe)) = stack.pop() {
+    while let Some((path, (fe, fe_part))) = stack.pop() {
         if out.len() > 10_000_000 {
             return Err(bad("UDF: directory loop"));
         }
-        let (ty, size, ads) = udf_fe(r, v, fe)?;
+        let (ty, size, ads) = udf_fe(r, v, fe_part, fe)?;
         if ty != 4 {
             return Err(bad("UDF: not a directory"));
         }
         let mut data = Vec::with_capacity(size as usize);
-        for &(lba, len) in &ads {
-            data.extend(read_at(r, lba, len as usize)?);
+        let mut starts = Vec::new(); // (byte offset, partition, block) of each extent
+        for &(p, b, len) in &ads {
+            starts.push((data.len(), p, b));
+            data.extend(read_blocks(r, v, p, b, len)?);
         }
         data.truncate(size as usize);
         let mut pos = 0;
@@ -282,8 +361,8 @@ pub fn udf_walk<R: Read + Seek>(r: &mut R, v: &UdfVolume) -> io::Result<Vec<Entr
             let l_iu = u16::from_le_bytes([data[pos + 36], data[pos + 37]]) as usize;
             let len = (38 + l_iu + l_fi).div_ceil(4) * 4;
             let f = &data[pos..(pos + len).min(data.len())];
-            let block = ads[0].0 - v.partition_start + (pos / SECTOR as usize) as u32;
-            check_tag(f, block, 257)?;
+            let &(off, _, b0) = starts.iter().rev().find(|s| s.0 <= pos).unwrap();
+            check_tag(f, b0 + ((pos - off) as u64 / SECTOR) as u32, 257)?;
             pos += len;
             let chars = f[18];
             if chars & 0x08 != 0 || chars & 0x04 != 0 {
@@ -291,21 +370,19 @@ pub fn udf_walk<R: Read + Seek>(r: &mut R, v: &UdfVolume) -> io::Result<Vec<Entr
             }
             let name = crate::udf::decode_cs0(&f[38 + l_iu..38 + l_iu + l_fi]);
             let full = if path.is_empty() { name } else { format!("{path}/{name}") };
-            let icb = le32(&f[24..]);
+            let icb = (le32(&f[24..]), u16::from_le_bytes([f[28], f[29]]));
             if chars & 0x02 != 0 {
                 out.push(Entry { path: full.clone(), is_dir: true, extents: Vec::new(), mtime: Default::default() });
                 subdirs.push((full, icb));
             } else {
-                let (_, size, ads) = udf_fe(r, v, icb)?;
+                let (_, size, ads) = udf_fe(r, v, icb.1, icb.0)?;
                 let mut left = size;
-                let extents = ads
-                    .into_iter()
-                    .map(|(l, n)| {
-                        let n = (n as u64).min(left) as u32;
-                        left -= n as u64;
-                        (l, n)
-                    })
-                    .collect();
+                let mut extents = Vec::with_capacity(ads.len());
+                for (p, b, n) in ads {
+                    let n = (n as u64).min(left) as u32;
+                    left -= n as u64;
+                    extents.push((v.map(p, b)?, n));
+                }
                 out.push(Entry { path: full, is_dir: false, extents, mtime: Default::default() });
             }
         }

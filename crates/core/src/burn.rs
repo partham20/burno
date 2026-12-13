@@ -95,6 +95,8 @@ pub struct BurnOptions {
     pub layer_break: Option<u32>,
     /// CD SAO only: allow writing past the disc's nominal capacity (up to [`OVERBURN_MAX`]).
     pub overburn: bool,
+    /// DVD+R DL automatic break: allowed L0 sizes (sorted), e.g. DVD-Video cell starts.
+    pub layer_break_candidates: Vec<u32>,
 }
 
 /// Most blocks accepted past the nominal end of a CD with `overburn` (2 minutes).
@@ -115,6 +117,7 @@ impl Default for BurnOptions {
             audio_offset: None,
             layer_break: None,
             overburn: false,
+            layer_break_candidates: Vec::new(),
         }
     }
 }
@@ -228,7 +231,8 @@ impl<T: ScsiTransport> Drive<T> {
         let mut layer_break = None;
         if let Some(lb) = self.layer_boundary(profile).ok().flatten() {
             if crate::layer::settable(profile) && start == 0 {
-                layer_break = crate::layer::choose_break(write_blocks, &lb, opts.layer_break)?;
+                layer_break =
+                    crate::layer::choose_break(write_blocks, &lb, opts.layer_break, &opts.layer_break_candidates)?;
                 if let Some(l0) = layer_break.or(lb.fixed.then_some(lb.l0)) {
                     // DVD+R DL is written opposite track path: L1 holds at most what L0 holds.
                     free = free.min(2 * l0);
@@ -815,6 +819,11 @@ mod tests {
         }
         // too big for two layers
         assert!(d.plan_burn(4001 * BLOCK as u64, &BurnOptions::default()).is_err());
+        // DVD-Video: first ECC-aligned cell start past the middle, none usable is an error
+        let o = BurnOptions { layer_break_candidates: vec![1000, 1255, 1280, 1700], ..Default::default() };
+        assert_eq!(d.plan_burn(2500 * BLOCK as u64, &o).unwrap().layer_break, Some(1280));
+        let o = BurnOptions { layer_break_candidates: vec![1000, 1255, 2048], ..Default::default() };
+        assert!(d.plan_burn(2500 * BLOCK as u64, &o).unwrap_err().to_string().contains("cell boundary"));
         // break only on DVD+R DL
         let o = BurnOptions { layer_break: Some(1600), ..Default::default() };
         assert!(drive(SimDisc::dvd_plus_r()).plan_burn(100 * BLOCK as u64, &o).is_err());
