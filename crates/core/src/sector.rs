@@ -199,6 +199,19 @@ pub fn deinterleave(raw: &[u8]) -> [u8; SUB] {
     d
 }
 
+/// CloneCD/.sub layout (12 bytes per channel, P first) → raw interleaved P-W. Inverse of [`deinterleave`].
+pub fn interleave_pw(lin: &[u8]) -> [u8; SUB] {
+    let mut r = [0u8; SUB];
+    for (i, b) in r.iter_mut().enumerate() {
+        for ch in 0..8 {
+            if lin[ch * 12 + i / 8] & (0x80 >> (i % 8)) != 0 {
+                *b |= 0x80 >> ch;
+            }
+        }
+    }
+    r
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,5 +276,14 @@ mod tests {
         let mut bad = e;
         bad[3] ^= 1;
         assert_eq!(SubQ::decode(&bad), None);
+    }
+
+    #[test]
+    fn pw_round_trip() {
+        let lin: Vec<u8> = (0..96u32).map(|i| (i.wrapping_mul(37) ^ 0x5A) as u8).collect();
+        let raw = interleave_pw(&lin);
+        assert_eq!(deinterleave(&raw)[..], lin[..]);
+        let q = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+        assert_eq!(interleave_pw(&deinterleave(&interleave(true, &q))), interleave(true, &q));
     }
 }

@@ -272,6 +272,96 @@ impl CueFile {
     }
 
     /// Resolve files relative to `dir` and build the burn layout.
+    /// Sector-level view of a cue with BINARY files, for image conversion (LBA 0 = track 1 INDEX 01).
+    /// A `.sub` file next to the cue (CloneCD layout) is picked up for single-file cues.
+    pub fn disc_image(&self, cue: &Path) -> io::Result<burno_image::cd::DiscImage> {
+        use burno_core::rip::{CdDisc, CdTrackRead};
+        use burno_image::cd::{DiscImage, Extent, Main, SubData};
+        let e = |m: String| io::Error::new(io::ErrorKind::InvalidData, m);
+        if self.files.iter().any(|f| f.1 != FileType::Binary) {
+            return Err(e("only cues with BINARY files can be converted (burn audio-file cues directly)".into()));
+        }
+        if self.tracks.iter().any(|t| t.pregap > 0 || t.postgap > 0) {
+            return Err(e(
+                "PREGAP/POSTGAP is not stored in the BIN; convert does not support it (burn the cue directly)".into(),
+            ));
+        }
+        let first = self.tracks.first().ok_or_else(|| e("cue has no tracks".into()))?;
+        let dir = cue.parent().unwrap_or(Path::new("."));
+        let mut base = -(first.index(1).unwrap_or(0) as i64);
+        let (mut tracks, mut extents) = (Vec::new(), Vec::new());
+        for (fi, (name, _)) in self.files.iter().enumerate() {
+            let path = find(&if name.is_absolute() { name.clone() } else { dir.join(name) })?;
+            let file_len = std::fs::metadata(&path)?.len();
+            let ts: Vec<&CueTrack> = self.tracks.iter().filter(|t| t.file == fi).collect();
+            let mut byte = 0u64;
+            let mut lba_end = base;
+            for (k, t) in ts.iter().enumerate() {
+                if k > 0 {
+                    byte += (t.first() - ts[k - 1].first()) as u64 * ts[k - 1].mode.file_block() as u64;
+                }
+                let fb = t.mode.file_block() as u64;
+                let end = match ts.get(k + 1) {
+                    Some(n) => byte + (n.first() - t.first()) as u64 * fb,
+                    None => file_len,
+                };
+                if end <= byte || end > file_len {
+                    return Err(e(format!("track {} lies outside {}", t.number, path.display())));
+                }
+                let first_lba = base + t.first() as i64;
+                let count = ((end - byte) / fb) as u32;
+                let idx1 = base + t.index(1).unwrap_or(t.first()) as i64;
+                extents.push(Extent {
+                    file: path.clone(),
+                    offset: byte,
+                    first: first_lba,
+                    count,
+                    stride: fb as usize,
+                    main: if fb == 2352 { Main::Raw } else { Main::Cooked(fb as usize) },
+                    sub: SubData::None,
+                });
+                lba_end = first_lba + count as i64;
+                let (audio, mode) = match t.mode {
+                    Mode::Audio => (true, 0),
+                    Mode::Mode1_2048 | Mode::Mode1_2352 => (false, 1),
+                    _ => (false, 2),
+                };
+                tracks.push(CdTrackRead {
+                    number: t.number,
+                    session: 1,
+                    start: idx1.max(0) as u32,
+                    length: 0,
+                    audio,
+                    mode,
+                    index0: t.index(0).map(|i| (base + i as i64).max(0) as u32).filter(|&i| i < idx1.max(0) as u32),
+                    isrc: t.isrc.clone(),
+                    copy: t.dcp,
+                    pre_emphasis: t.pre,
+                    four_channel: t.four_ch,
+                });
+            }
+            base = lba_end;
+        }
+        let lead_out = base.max(0) as u32;
+        for i in 0..tracks.len() {
+            let end = tracks.get(i + 1).map(|n: &CdTrackRead| n.index0.unwrap_or(n.start)).unwrap_or(lead_out);
+            tracks[i].length = end.saturating_sub(tracks[i].start);
+        }
+        let subp = cue.with_extension("sub");
+        let first_lba = extents.first().map(|x| x.first).unwrap_or(0);
+        let total: i64 = extents.iter().map(|x| x.count as i64).sum();
+        if self.files.len() == 1 && std::fs::metadata(&subp).is_ok_and(|m| m.len() as i64 >= total * 96) {
+            for x in &mut extents {
+                x.sub = SubData::Linear { file: subp.clone(), offset: (x.first - first_lba) as u64 * 96 };
+            }
+        }
+        Ok(DiscImage {
+            disc: CdDisc { tracks, lead_out, mcn: self.catalog.clone(), cd_text: self.cd_text() },
+            extents,
+            warnings: self.warnings.clone(),
+        })
+    }
+
     pub fn layout(&self, dir: &Path) -> io::Result<CdLayout> {
         let mut out = CdLayout { mcn: self.catalog.clone(), cd_text: self.cd_text(), ..Default::default() };
         for (fi, (name, ty)) in self.files.iter().enumerate() {
@@ -355,67 +445,6 @@ fn find(p: &Path) -> io::Result<PathBuf> {
 }
 
 /// `MM:SS:FF` for a block count.
-pub fn fmt_msf(b: u32) -> String {
-    format!("{:02}:{:02}:{:02}", b / 4500, b / 75 % 60, b % 75)
-}
-
-fn quote(s: &str) -> String {
-    format!("\"{}\"", s.replace('"', "'"))
-}
-
-/// CUE sheet for a single-file BIN dump of the first session of `disc` (LBA 0 = file start),
-/// with CATALOG, ISRC, FLAGS, INDEX 00/01 and CD-Text TITLE/PERFORMER.
-pub fn write_cue(disc: &burno_core::rip::CdDisc, bin: &str) -> String {
-    use std::fmt::Write as _;
-    let mut s = String::new();
-    if let Some(m) = &disc.mcn {
-        let _ = writeln!(s, "CATALOG {m}");
-    }
-    if let Some(p) = disc.performer(0) {
-        let _ = writeln!(s, "PERFORMER {}", quote(p));
-    }
-    if let Some(t) = disc.title(0) {
-        let _ = writeln!(s, "TITLE {}", quote(t));
-    }
-    let _ = writeln!(s, "FILE {} BINARY", quote(bin));
-    let s0 = disc.tracks.first().map(|t| t.session).unwrap_or(1);
-    for t in disc.tracks.iter().filter(|t| t.session == s0) {
-        let kind = match (t.audio, t.mode) {
-            (true, _) => "AUDIO",
-            (false, 2) => "MODE2/2352",
-            _ => "MODE1/2352",
-        };
-        let _ = writeln!(s, "  TRACK {:02} {kind}", t.number);
-        let mut flags = Vec::new();
-        if t.copy {
-            flags.push("DCP");
-        }
-        if t.pre_emphasis {
-            flags.push("PRE");
-        }
-        if t.four_channel {
-            flags.push("4CH");
-        }
-        if !flags.is_empty() {
-            let _ = writeln!(s, "    FLAGS {}", flags.join(" "));
-        }
-        if let Some(i) = &t.isrc {
-            let _ = writeln!(s, "    ISRC {i}");
-        }
-        if let Some(x) = disc.title(t.number) {
-            let _ = writeln!(s, "    TITLE {}", quote(x));
-        }
-        if let Some(x) = disc.performer(t.number) {
-            let _ = writeln!(s, "    PERFORMER {}", quote(x));
-        }
-        if let Some(i0) = t.index0 {
-            let _ = writeln!(s, "    INDEX 00 {}", fmt_msf(i0));
-        }
-        let _ = writeln!(s, "    INDEX 01 {}", fmt_msf(t.start));
-    }
-    s
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

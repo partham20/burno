@@ -4,7 +4,7 @@ Open-source CD/DVD/BD burning suite. Windows first, Linux and macOS later. GPLv3
 
 The engine talks to the drive directly with SCSI/MMC (Windows SPTI) — no cdrecord, IMAPI or other burn tools.
 
-Status: **M9** (audio ripping to FLAC/WAV with C2 re-reads and AccurateRip, BIN/CUE dump with sub-channel, disc copy) on top of M8 (audio CDs, CD-Text, BIN/CUE, mixed mode, CD-Extra) and M0–M7 (burn images, files and folders as ISO 9660 + Joliet + UDF, El Torito, multisession, erase, format).
+Status: **M10** (NRG, MDS/MDF and CloneCD images: burn, dump, convert) on top of M9 (audio ripping to FLAC/WAV with C2 re-reads and AccurateRip, BIN/CUE dump with sub-channel, disc copy), M8 (audio CDs, CD-Text, BIN/CUE, mixed mode, CD-Extra) and M0–M7 (burn images, files and folders as ISO 9660 + Joliet + UDF, El Torito, multisession, erase, format).
 [docs/hw-checklist.md](docs/hw-checklist.md) for what has been verified on real hardware (nothing yet).
 
 ```
@@ -18,7 +18,9 @@ burno mkiso out.iso folder/
 burno burn E: more/ --multisession   # adds to the files already on the disc
 burno audio E: *.flac --cd-text      # audio CD, titles from the tags
 burno rip E: music                   # FLAC rip, offset from AccurateRip, C2 re-reads
-burno dump E: disc.cue --sub         # raw BIN/CUE (+ .sub)
+burno dump E: disc.cue --sub         # raw BIN/CUE (+ .sub); also .ccd .mds .nrg .iso
+burno burn E: disc.nrg               # NRG, MDS, CCD images
+burno convert disc.nrg disc.cue      # between cue, ccd, mds, nrg, iso
 burno copy E: F:                     # disc to disc (one drive: E: E:)
 burno burn E: game.cue               # BIN/CUE, any track mix
 burno --mock drives          # synthetic drives, any OS
