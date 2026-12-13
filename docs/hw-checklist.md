@@ -98,3 +98,14 @@ medium (type + MID if known), Windows version, admin or not, and attach the `--t
 | 5 | Debian/Ubuntu ISO extracted, rebuilt with `--boot isolinux/isolinux.bin --boot-info-table --efi boot/grub/efi.img` (paths as in that ISO) | boots in BIOS mode on real PC or VM from the burned disc | ☐ |
 | 6 | same disc, UEFI | boots in UEFI mode | ☐ |
 | 7 | 1000-file folder on CD-R | SAO, verify OK, all files readable | ☐ |
+
+## M7 — UDF and multisession
+| # | Test | Expected | Result |
+|---|---|---|---|
+| 1 | `burno mkiso --udf x.iso <folder>`, mount in Windows | Explorer shows UDF (Properties → File system: UDF) and all files | ☐ |
+| 2 | same with `--udf 2.01`, mount on Linux and macOS | mounts as udf, files match | ☐ |
+| 3 | BD-R or DVD+R DL with a 6 GB file (UDF on automatically) | file copies back, same hash, on Windows and Linux | ☐ |
+| 4 | DVD+R: `burno burn E: a --multisession`, then `burno burn E: b --multisession` | second run prints Import; Explorer shows files of a and b | ☐ |
+| 5 | CD-R same as 4 | Import line; both folders visible on Windows and Linux | ☐ |
+| 6 | third session replaces a file from the first | new contents shown | ☐ |
+| 7 | `--udf --multisession` | refused before writing | ☐ |

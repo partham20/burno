@@ -240,6 +240,12 @@ pub(crate) struct FsArgs {
     /// Primary ISO 9660 names only (no Joliet long names)
     #[arg(long)]
     no_joliet: bool,
+    /// Add a UDF bridge (1.02 default, or 2.01); on automatically for files of 4 GiB and more
+    #[arg(long, num_args = 0..=1, default_missing_value = "1.02", value_name = "REV")]
+    udf: Option<String>,
+    /// On an appendable disc, do not carry the previous session's files into the new one
+    #[arg(long)]
+    no_import: bool,
     /// Put the contents of a single folder at the disc root (default) or the folder itself
     #[arg(long)]
     keep_folder: bool,
@@ -418,6 +424,65 @@ mod tests {
         assert_eq!(sha(&h1), sha(&h2));
         assert!(s.contains(&sha(&h1)));
         go(Cmd::Speed { drive: "0".into(), speed: "max".into() });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn multisession_folders_and_udf() {
+        let dir = std::env::temp_dir().join(format!("burno-cli-m7-{}", std::process::id()));
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join("one.txt"), b"first").unwrap();
+        std::fs::write(b.join("two.txt"), b"second").unwrap();
+        let disc = dir.join("dvd.img");
+        let spec = burno_image::VirtualSpec::parse(&format!("dvd+r:{}", disc.display()));
+        let vp = burno_image::VirtualPlatform::new(&[spec]).unwrap();
+        let burn = |src: &std::path::Path, fs: FsArgs, multisession: bool| {
+            let mut v = Vec::new();
+            let c = Cmd::Burn {
+                drive: "0".into(),
+                paths: vec![src.to_path_buf()],
+                fs,
+                speed: None,
+                test: false,
+                multisession,
+                no_verify: false,
+                no_bufe: false,
+                no_opc: false,
+                incremental: false,
+                dry_run: false,
+            };
+            run(&vp, &c, &mut v).map(|_| String::from_utf8(v).unwrap())
+        };
+        let s = burn(&a, FsArgs { udf: Some("1.02".into()), ..Default::default() }, true);
+        assert!(s.unwrap_err().to_string().contains("UDF cannot be added"));
+        let s = burn(&a, FsArgs::default(), true).unwrap();
+        assert!(s.contains("Verify     OK") && !s.contains("Import"), "{s}");
+        let s = burn(&b, FsArgs::default(), true).unwrap();
+        assert!(s.contains("Import     1 files from the session at LBA 0") && s.contains("Verify     OK"), "{s}");
+        let nwa: u32 =
+            s.split("new session at LBA ").nth(1).unwrap().split_whitespace().next().unwrap().parse().unwrap();
+        assert!(nwa > 0);
+        drop(vp);
+        let mut f = std::fs::File::open(&disc).unwrap();
+        let vol = burno_fs::reader::open_at(&mut f, nwa, true).unwrap();
+        assert_eq!(vol.volume_id, "A");
+        let all = burno_fs::reader::walk(&mut f, &vol).unwrap();
+        for (p, want) in [("one.txt", &b"first"[..]), ("two.txt", &b"second"[..])] {
+            let e = all.iter().find(|e| e.path == p).unwrap();
+            assert_eq!(burno_fs::reader::read_file(&mut f, e).unwrap(), want);
+        }
+
+        // UDF bridge with mkiso.
+        let iso = dir.join("u.iso");
+        let mut v = Vec::new();
+        let fs = FsArgs { udf: Some("2.01".into()), ..Default::default() };
+        run(&SimPlatform::default(), &Cmd::Mkiso { out: iso.clone(), paths: vec![a.clone()], fs }, &mut v).unwrap();
+        let mut f = std::fs::File::open(&iso).unwrap();
+        let u = burno_fs::reader::udf_open(&mut f, 0).unwrap();
+        assert_eq!(u.revision, 0x0201);
+        assert_eq!(burno_fs::reader::udf_walk(&mut f, &u).unwrap()[0].path, "one.txt");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

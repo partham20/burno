@@ -299,6 +299,99 @@ impl<T: ScsiTransport> Drive<T> {
     }
 }
 
+impl<T: ScsiTransport> Drive<T> {
+    /// Start of the last closed data session of an appendable disc (for multisession import).
+    /// `None` for a blank disc or one with no data session yet.
+    pub fn last_session_start(&mut self) -> Result<Option<u32>, MmcError> {
+        self.test_unit_ready()?;
+        let di = self.read_disc_info()?;
+        if di.status != DiscStatus::Appendable {
+            return Ok(None);
+        }
+        let last = if di.last_session_state == crate::media::SessionState::Empty {
+            di.sessions.saturating_sub(1)
+        } else {
+            di.sessions
+        };
+        if last == 0 {
+            return Ok(None);
+        }
+        let mut start = None;
+        for n in di.first_track..=di.last_track_last_session {
+            let t = self.read_track_info(cdb::TrackAddr::Track(n as u32))?;
+            if t.session == last && !t.blank && t.track_mode & 4 != 0 {
+                start = Some(start.map_or(t.start, |s: u32| s.min(t.start)));
+            }
+        }
+        Ok(start)
+    }
+
+    /// Next writable address of the open track (the next session's start on write-once media).
+    pub fn next_writable(&mut self) -> Result<Option<u32>, MmcError> {
+        Ok(self.read_track_info(cdb::TrackAddr::Track(cdb::INVISIBLE_TRACK))?.next_writable)
+    }
+
+    /// `Read + Seek` over the disc's 2048-byte sectors (absolute LBAs), for file-system readers.
+    pub fn reader(&mut self) -> DiscReader<'_, T> {
+        DiscReader { d: self, pos: 0, cache: None }
+    }
+}
+
+/// Byte-addressed reader over a disc; reads 16 sectors at a time.
+pub struct DiscReader<'a, T: ScsiTransport> {
+    d: &'a mut Drive<T>,
+    pos: u64,
+    cache: Option<(u32, Vec<u8>)>,
+}
+
+const CHUNK: u32 = 16;
+
+impl<T: ScsiTransport> std::io::Read for DiscReader<'_, T> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let lba = (self.pos / BLOCK as u64) as u32;
+        let first = lba - lba % CHUNK;
+        if self.cache.as_ref().is_none_or(|c| c.0 != first) {
+            let mut v = vec![0u8; CHUNK as usize * BLOCK];
+            // Near the end of a session fewer sectors may be readable: fall back to one at a time.
+            if self.d.read_blocks(first, CHUNK, &mut v).is_err() {
+                v.clear();
+                for l in first..first + CHUNK {
+                    let mut s = vec![0u8; BLOCK];
+                    match self.d.read_blocks(l, 1, &mut s) {
+                        Ok(()) => v.extend_from_slice(&s),
+                        Err(e) if l <= lba => return Err(std::io::Error::other(e.to_string())),
+                        Err(_) => break,
+                    }
+                }
+            }
+            self.cache = Some((first, v));
+        }
+        let c = &self.cache.as_ref().unwrap().1;
+        let off = (self.pos - first as u64 * BLOCK as u64) as usize;
+        if off >= c.len() {
+            return Ok(0);
+        }
+        let n = (c.len() - off).min(buf.len());
+        buf[..n].copy_from_slice(&c[off..off + n]);
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl<T: ScsiTransport> std::io::Seek for DiscReader<'_, T> {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.pos = match to {
+            std::io::SeekFrom::Start(p) => p,
+            std::io::SeekFrom::Current(d) => self.pos.checked_add_signed(d).ok_or(std::io::ErrorKind::InvalidInput)?,
+            std::io::SeekFrom::End(_) => return Err(std::io::ErrorKind::Unsupported.into()),
+        };
+        Ok(self.pos)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

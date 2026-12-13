@@ -159,3 +159,113 @@ fn multi_extent_over_4gib() {
     std::fs::remove_file(&path).unwrap();
     std::fs::remove_dir(&dir).unwrap();
 }
+
+#[test]
+fn udf_bridge_both_revisions() {
+    use burno_fs::reader::{udf_open, udf_walk};
+    use burno_fs::UdfRev;
+    let mut root = sample();
+    root.add_bytes("Ünïcode ñame €.txt", b"utf".to_vec()).unwrap();
+    root.add_bytes(&format!("{}.txt", "L".repeat(200)), b"long".to_vec()).unwrap();
+    for rev in [UdfRev::V102, UdfRev::V201] {
+        let o = IsoOptions { udf: Some(rev), ..opts() };
+        let (v, img) = image(&root, &o);
+        let mut c = Cursor::new(&v);
+        // ISO side still intact.
+        let vol = open(&mut c, true).unwrap();
+        assert_eq!(walk(&mut c, &vol).unwrap().iter().filter(|e| !e.is_dir).count(), 308);
+        // UDF side.
+        let u = udf_open(&mut c, 0).unwrap();
+        assert_eq!(u.label, "Test Disc");
+        assert_eq!(u.revision, if rev == UdfRev::V102 { 0x0102 } else { 0x0201 });
+        assert_eq!(u.partition_start + u.partition_len, img.sectors - 1);
+        // Final anchor in the last sector.
+        let last = &v[v.len() - 2048..];
+        assert_eq!(u16::from_le_bytes([last[0], last[1]]), 2);
+        let all = udf_walk(&mut c, &u).unwrap();
+        let files: Vec<_> = all.iter().filter(|e| !e.is_dir).collect();
+        assert_eq!(files.len(), 308);
+        for e in files {
+            let burno_fs::Node::File(f) = root.get(&e.path).unwrap_or_else(|| panic!("{} not in tree", e.path)) else {
+                panic!()
+            };
+            let burno_fs::Content::Mem(m) = &f.content else { panic!() };
+            assert_eq!(&read_file(&mut c, e).unwrap(), m.as_ref(), "{}", e.path);
+        }
+        assert!(all.iter().any(|e| e.path == "Ünïcode ñame €.txt"));
+        assert!(all
+            .iter()
+            .any(|e| e.path == "level0/level1/level2/level3/level4/level5/level6/level7/level8/level9/deep.txt"));
+    }
+}
+
+#[test]
+fn udf_large_file_extents() {
+    use burno_fs::reader::{udf_open, udf_walk};
+    let dir = std::env::temp_dir().join(format!("burno-fs-udfbig-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("big.mkv");
+    let size = 3 * burno_fs::udf::MAX_AD + 4321;
+    std::fs::File::create(&path).unwrap().set_len(size).unwrap();
+    let mut root = Dir::new();
+    root.add_path(&path).unwrap();
+    let img = build(&root, &IsoOptions { udf: Some(burno_fs::UdfRev::V102), ..opts() }).unwrap();
+    let mut head = vec![0u8; 300 * 2048];
+    img.reader().read_exact(&mut head).unwrap();
+    let mut c = Cursor::new(head);
+    let u = udf_open(&mut c, 0).unwrap();
+    let all = udf_walk(&mut c, &u).unwrap();
+    assert_eq!(all[0].extents.len(), 4);
+    assert_eq!(all[0].size(), size);
+    let vol = open(&mut c, false).unwrap();
+    let iso = walk(&mut c, &vol).unwrap();
+    assert_eq!(iso[0].extents[0].0, all[0].extents[0].0, "ISO and UDF share the data");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn multisession_import_and_append() {
+    use burno_fs::reader::{import, open_at};
+    let mut s1 = Dir::new();
+    s1.add_bytes("old/keep.txt", b"keep me".to_vec()).unwrap();
+    s1.add_bytes("old/replace.txt", b"version 1".to_vec()).unwrap();
+    s1.add_bytes("boot.bin", vec![3u8; 3000]).unwrap();
+    let (mut disc, img1) = image(&s1, &opts());
+    // Gap like a CD session lead-out/lead-in, then session 2.
+    let start = img1.sectors + 6900;
+    disc.resize(start as usize * 2048, 0);
+
+    let mut c = Cursor::new(&disc);
+    let (mut tree, label) = import(&mut c, 0).unwrap();
+    assert_eq!(label, "TEST_DISC");
+    let mut new = Dir::new();
+    new.add_bytes("old/replace.txt", b"version 2".to_vec()).unwrap();
+    new.add_bytes("new/added.txt", vec![5u8; 10_000]).unwrap();
+    tree.overlay(new);
+    let o = IsoOptions { start_lba: start, ..opts() };
+    let img2 = build(&tree, &o).unwrap();
+    assert_eq!(img2.start_lba, start);
+    let mut s2 = Vec::new();
+    img2.write_to(&mut s2).unwrap();
+    // Only new data is in session 2: metadata + "version 2" + 10 000 bytes.
+    assert!(s2.len() <= 40 * 2048, "{}", s2.len() / 2048);
+    assert!(!s2.windows(7).any(|w| w == b"keep me"));
+    disc.extend_from_slice(&s2);
+
+    for joliet in [true, false] {
+        let mut c = Cursor::new(&disc);
+        let vol = open_at(&mut c, start, joliet).unwrap();
+        assert_eq!(vol.sectors, start + img2.sectors);
+        let all = walk(&mut c, &vol).unwrap();
+        let get = |p: &str| {
+            let e = all.iter().find(|e| e.path.eq_ignore_ascii_case(p)).unwrap_or_else(|| panic!("{p}"));
+            read_file(&mut Cursor::new(&disc), e).unwrap()
+        };
+        assert_eq!(get("old/keep.txt"), b"keep me");
+        assert_eq!(get("old/replace.txt"), b"version 2");
+        assert_eq!(get("new/added.txt"), vec![5u8; 10_000]);
+        assert_eq!(get("boot.bin"), vec![3u8; 3000]);
+    }
+    // UDF cannot be appended.
+    assert!(build(&tree, &IsoOptions { udf: Some(burno_fs::UdfRev::V102), ..o }).is_err());
+}

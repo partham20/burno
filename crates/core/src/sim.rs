@@ -508,9 +508,24 @@ pub struct SimDrive {
     /// Cue sheet from SEND CUE SHEET (CD SAO) and the next LBA the host must write.
     pub cue: Option<crate::cue::CueSheet>,
     pub sao_next: i32,
+    /// Where the disc's state goes when this drive handle is dropped (virtual drives that
+    /// outlive one command, e.g. a second multisession burn).
+    pub keep: Option<std::sync::Arc<std::sync::Mutex<SimDisc>>>,
     events: VecDeque<MediaEventCode>,
     unit_attention: Option<SenseBuf>,
     injections: VecDeque<SenseBuf>,
+}
+
+impl Drop for SimDrive {
+    fn drop(&mut self) {
+        if let Some(k) = &self.keep {
+            if let Some(d) = self.disc.take().or_else(|| self.tray.take()) {
+                if let Ok(mut g) = k.lock() {
+                    *g = d;
+                }
+            }
+        }
+    }
 }
 
 /// Session overhead (lead-out + next lead-in) in blocks when a session is closed and the disc stays appendable.
@@ -587,6 +602,7 @@ impl SimDrive {
             opc_count: 0,
             cue: None,
             sao_next: 0,
+            keep: None,
             events: VecDeque::new(),
             unit_attention: None,
             injections: VecDeque::new(),
