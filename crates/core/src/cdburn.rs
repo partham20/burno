@@ -280,8 +280,7 @@ impl<T: ScsiTransport> Drive<T> {
         let first = inv.track.min(99) as u8;
         let (_, mut tracks) = layout.cue_sheet(first)?;
         let cd_text = layout.cd_text.as_ref().is_some_and(|c| !c.is_empty());
-        let lead_out;
-        if tao {
+        let lead_out = if tao {
             // TAO: each track starts at the drive's NWA; pregaps are written as track data.
             let mut cur = nwa as i32;
             for t in &mut tracks {
@@ -290,10 +289,10 @@ impl<T: ScsiTransport> Drive<T> {
                 t.start = cur + pg as i32;
                 cur = t.start + t.length as i32;
             }
-            lead_out = cur;
+            cur
         } else {
-            lead_out = tracks.last().map(|t| t.start + t.length as i32).unwrap_or(0);
-        }
+            tracks.last().map(|t| t.start + t.length as i32).unwrap_or(0)
+        };
         let used = (lead_out - nwa as i32).max(0) as u32;
         if used > inv.free_blocks {
             return Err(MmcError::Invalid(format!(
