@@ -88,11 +88,23 @@ pub struct BurnOptions {
     pub opc: bool,
     /// Blank CD or DVD-R/-RW: Track-At-Once / incremental instead of SAO / DAO.
     pub incremental: bool,
+    /// Verify CD audio tracks too, reading with this combined (read + write) offset in samples.
+    /// `None` skips audio verify: most drives place audio a few samples off.
+    pub audio_offset: Option<i32>,
 }
 
 impl Default for BurnOptions {
     fn default() -> Self {
-        Self { speed_x: None, test: false, verify: true, finalize: true, bufe: true, opc: true, incremental: false }
+        Self {
+            speed_x: None,
+            test: false,
+            verify: true,
+            finalize: true,
+            bufe: true,
+            opc: true,
+            incremental: false,
+            audio_offset: None,
+        }
     }
 }
 

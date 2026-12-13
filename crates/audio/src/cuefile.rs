@@ -354,6 +354,68 @@ fn find(p: &Path) -> io::Result<PathBuf> {
     Err(io::Error::new(io::ErrorKind::NotFound, format!("{} not found", p.display())))
 }
 
+/// `MM:SS:FF` for a block count.
+pub fn fmt_msf(b: u32) -> String {
+    format!("{:02}:{:02}:{:02}", b / 4500, b / 75 % 60, b % 75)
+}
+
+fn quote(s: &str) -> String {
+    format!("\"{}\"", s.replace('"', "'"))
+}
+
+/// CUE sheet for a single-file BIN dump of the first session of `disc` (LBA 0 = file start),
+/// with CATALOG, ISRC, FLAGS, INDEX 00/01 and CD-Text TITLE/PERFORMER.
+pub fn write_cue(disc: &burno_core::rip::CdDisc, bin: &str) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::new();
+    if let Some(m) = &disc.mcn {
+        let _ = writeln!(s, "CATALOG {m}");
+    }
+    if let Some(p) = disc.performer(0) {
+        let _ = writeln!(s, "PERFORMER {}", quote(p));
+    }
+    if let Some(t) = disc.title(0) {
+        let _ = writeln!(s, "TITLE {}", quote(t));
+    }
+    let _ = writeln!(s, "FILE {} BINARY", quote(bin));
+    let s0 = disc.tracks.first().map(|t| t.session).unwrap_or(1);
+    for t in disc.tracks.iter().filter(|t| t.session == s0) {
+        let kind = match (t.audio, t.mode) {
+            (true, _) => "AUDIO",
+            (false, 2) => "MODE2/2352",
+            _ => "MODE1/2352",
+        };
+        let _ = writeln!(s, "  TRACK {:02} {kind}", t.number);
+        let mut flags = Vec::new();
+        if t.copy {
+            flags.push("DCP");
+        }
+        if t.pre_emphasis {
+            flags.push("PRE");
+        }
+        if t.four_channel {
+            flags.push("4CH");
+        }
+        if !flags.is_empty() {
+            let _ = writeln!(s, "    FLAGS {}", flags.join(" "));
+        }
+        if let Some(i) = &t.isrc {
+            let _ = writeln!(s, "    ISRC {i}");
+        }
+        if let Some(x) = disc.title(t.number) {
+            let _ = writeln!(s, "    TITLE {}", quote(x));
+        }
+        if let Some(x) = disc.performer(t.number) {
+            let _ = writeln!(s, "    PERFORMER {}", quote(x));
+        }
+        if let Some(i0) = t.index0 {
+            let _ = writeln!(s, "    INDEX 00 {}", fmt_msf(i0));
+        }
+        let _ = writeln!(s, "    INDEX 01 {}", fmt_msf(t.start));
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

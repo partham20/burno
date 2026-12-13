@@ -302,7 +302,8 @@ fn emit(frames: &[[f32; 2]], bytes: &mut Vec<u8>, out: &mut dyn Write) -> io::Re
     bytes.clear();
     for f in frames {
         for s in f {
-            let v = (s * 32767.0).round().clamp(-32768.0, 32767.0) as i16;
+            // symphonia maps i16 to f32 as x / 32768: scale back by the same factor so 16-bit input is bit-exact
+            let v = (s * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
             bytes.extend_from_slice(&v.to_le_bytes());
         }
     }

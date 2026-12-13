@@ -78,6 +78,8 @@ pub struct SimDisc {
     /// Media Catalog Number and per-track ISRC recorded in the Q sub-channel.
     pub mcn: Option<String>,
     pub isrc: BTreeMap<u16, String>,
+    /// Track → INDEX 00 (pregap start) LBA where a pregap precedes INDEX 01 (SAO only).
+    pub index0: BTreeMap<u16, u32>,
 }
 
 /// Deterministic content of blocks that were never written explicitly (pressed discs).
@@ -131,6 +133,7 @@ impl SimDisc {
             raw: BTreeMap::new(),
             mcn: None,
             isrc: BTreeMap::new(),
+            index0: BTreeMap::new(),
         }
     }
 
@@ -411,6 +414,51 @@ impl SimDisc {
         self.tracks.iter().find(|t| lba >= t.start && lba < t.end())
     }
 
+    /// True audio payload of one CD-DA sector (zeros outside audio tracks).
+    pub fn audio_block(&self, lba: i64) -> Vec<u8> {
+        if lba < 0 || !self.track_at(lba as u32).is_some_and(|t| t.audio) || lba as u32 >= self.readable_end() {
+            return vec![0u8; CDDA_BLOCK];
+        }
+        match self.raw.get(&(lba as u32)) {
+            Some(b) if b.len() == CDDA_BLOCK => b.clone(),
+            _ => self.block(lba as u32, CDDA_BLOCK),
+        }
+    }
+
+    /// Full 2352-byte sector as recorded (audio, Mode 1 with EDC/ECC, or Mode 2).
+    pub fn raw_sector(&self, lba: u32) -> Vec<u8> {
+        if self.track_at(lba).is_some_and(|t| t.audio) {
+            return self.audio_block(lba as i64);
+        }
+        match self.raw.get(&lba) {
+            Some(b) if b.len() == 2336 => crate::sector::mode2(lba as i32, b).to_vec(),
+            Some(b) if b.len() == CDDA_BLOCK => b.clone(),
+            _ => crate::sector::mode1(lba as i32, &self.block(lba, DATA_BLOCK)).to_vec(),
+        }
+    }
+
+    /// Q sub-channel at `lba` from the track layout and INDEX 00 positions.
+    pub fn subq(&self, lba: u32) -> crate::sector::SubQ {
+        let ctl = |t: &SimTrack| if t.audio { 0 } else { 4 };
+        let mut q = crate::sector::SubQ { ctl: 0, adr: 1, track: 1, index: 1, rel: 0, abs: lba as i32 };
+        let Some(t) = self.track_at(lba) else { return q };
+        let next = self.tracks.iter().find(|n| n.number == t.number + 1 && n.session == t.session);
+        match next.and_then(|n| self.index0.get(&n.number).map(|&i0| (n, i0))) {
+            Some((n, i0)) if lba >= i0 => {
+                q.track = n.number as u8;
+                q.index = 0;
+                q.rel = n.start - lba;
+                q.ctl = ctl(n);
+            }
+            _ => {
+                q.track = t.number as u8;
+                q.rel = lba - t.start;
+                q.ctl = ctl(t);
+            }
+        }
+        q
+    }
+
     pub fn format_capacities(&self) -> FormatCapacities {
         let d = |blocks, format_type, param| FormatDescriptor { blocks, format_type, param };
         let (kind, formattable) = match self.profile {
@@ -518,6 +566,11 @@ pub struct SimDrive {
     pub sao_next: i32,
     /// CD-Text packs received in the SAO lead-in.
     pub lead_in: Vec<[u8; 18]>,
+    /// Audio read offset in samples: READ CD returns the stream `read_offset` samples late
+    /// (AccurateRip convention: the ripper adds this many samples to correct).
+    pub read_offset: i32,
+    /// Drive refuses C2 error pointers in READ CD (ILLEGAL REQUEST 24/00).
+    pub no_c2: bool,
     /// Where the disc's state goes when this drive handle is dropped (virtual drives that
     /// outlive one command, e.g. a second multisession burn).
     pub keep: Option<std::sync::Arc<std::sync::Mutex<SimDisc>>>,
@@ -613,6 +666,8 @@ impl SimDrive {
             cue: None,
             sao_next: 0,
             lead_in: Vec::new(),
+            read_offset: 0,
+            no_c2: false,
             keep: None,
             events: VecDeque::new(),
             unit_attention: None,
@@ -989,6 +1044,30 @@ impl SimDrive {
                 }
                 ScsiReply::good(n as usize * DATA_BLOCK)
             }
+            op::READ_CD => self.read_cd(cdb, data),
+            op::READ_SUB_CHANNEL => {
+                let Some(d) = self.disc.as_ref() else { return sense(SenseKey::NotReady, 0x3A, 0x00) };
+                let mut r = vec![0u8; 24];
+                r[1] = 0x15;
+                r[3] = 20;
+                r[4] = cdb[3];
+                let code = match cdb[3] {
+                    2 => d.mcn.clone(),
+                    3 => {
+                        r[5] = 0x01;
+                        r[6] = cdb[6];
+                        d.isrc.get(&(cdb[6] as u16)).cloned()
+                    }
+                    _ => return illegal(0x24, 0x00),
+                };
+                if let Some(c) = code {
+                    r[8] = 0x80;
+                    let b = c.as_bytes();
+                    let n = b.len().min(13);
+                    r[9..9 + n].copy_from_slice(&b[..n]);
+                }
+                send(data, &r, alloc16(7))
+            }
             op::SET_CD_SPEED => {
                 self.read_kbps = be16(cdb, 2) as u32;
                 self.write_kbps = be16(cdb, 4) as u32;
@@ -1015,6 +1094,93 @@ impl SimDrive {
 }
 
 impl SimDrive {
+    fn read_cd(&mut self, cdb: &[u8], data: DataDir<'_>) -> ScsiReply {
+        if let Err(r) = self.need_disc() {
+            return r;
+        }
+        let off = self.read_offset as i64;
+        if self.no_c2 && cdb[9] & 0x06 != 0 {
+            return illegal(0x24, 0x00);
+        }
+        let d = self.disc.as_mut().unwrap();
+        let lba = be32(cdb, 2);
+        let n = u32::from_be_bytes([0, cdb[6], cdb[7], cdb[8]]);
+        let (ty, flags, sub) = ((cdb[1] >> 2) & 7, cdb[9], cdb[10] & 7);
+        if lba.checked_add(n).is_none_or(|e| e > d.readable_end()) {
+            return illegal(0x21, 0x00);
+        }
+        if !matches!(flags & 0xF8, 0xF8 | 0x10) || !matches!(sub, 0..=2) {
+            return illegal(0x24, 0x00);
+        }
+        let c2 = flags & 0x06 == 0x02;
+        let DataDir::In(b) = data else { return illegal(0x24, 0x00) };
+        let mut out = Vec::with_capacity(n as usize * 2464);
+        for i in 0..n {
+            let l = lba + i;
+            let audio = d.track_at(l).is_some_and(|t| t.audio);
+            if (ty == 1 && !audio) || (matches!(ty, 2..=5) && audio) {
+                return illegal(0x64, 0x00);
+            }
+            let mut bad = false;
+            if let Some(c) = d.bad.get_mut(&l) {
+                bad = true;
+                if *c != 255 {
+                    *c -= 1;
+                    if *c == 0 {
+                        d.bad.remove(&l);
+                    }
+                }
+                if !audio {
+                    let mut r = sense(SenseKey::MediumError, 0x11, 0x00);
+                    r.transferred = out.len().min(b.len());
+                    let k = r.transferred;
+                    b[..k].copy_from_slice(&out[..k]);
+                    return r;
+                }
+            }
+            let mut main = if audio {
+                let bytes_off = l as i64 * 2352 - off * 4;
+                let first = bytes_off.div_euclid(2352);
+                let skip = bytes_off.rem_euclid(2352) as usize;
+                let mut v = d.audio_block(first);
+                v.extend(d.audio_block(first + 1));
+                v[skip..skip + 2352].to_vec()
+            } else {
+                d.raw_sector(l)
+            };
+            if bad {
+                for x in &mut main[96..136] {
+                    *x ^= 0x5A;
+                }
+            }
+            if flags & 0xF8 == 0x10 {
+                main = crate::sector::user_data(&main).to_vec();
+            }
+            out.extend_from_slice(&main);
+            if c2 {
+                let mut p = [0u8; crate::sector::C2];
+                if bad {
+                    p[12..17].fill(0xFF);
+                }
+                out.extend_from_slice(&p);
+            }
+            let q = d.subq(l);
+            match sub {
+                1 => out.extend_from_slice(&crate::sector::interleave(q.index == 0, &q.encode())),
+                2 => {
+                    out.extend_from_slice(&q.encode());
+                    out.extend_from_slice(&[0; 4]);
+                }
+                _ => {}
+            }
+        }
+        if b.len() < out.len() {
+            return illegal(0x24, 0x00);
+        }
+        b[..out.len()].copy_from_slice(&out);
+        ScsiReply::good(out.len())
+    }
+
     fn write(&mut self, cdb: &[u8], data: DataDir<'_>) -> ScsiReply {
         if let Err(r) = self.need_disc() {
             return r;
@@ -1294,6 +1460,12 @@ impl SimDisc {
                 ..open
             });
         }
+        for e in &c.entries {
+            let idx1 = ts.iter().find(|t| t.0 == e.tno).map(|t| t.1);
+            if e.index == 0 && e.lba >= 0 && idx1.is_some_and(|l| e.lba < l) {
+                self.index0.insert(e.tno as u16, e.lba as u32);
+            }
+        }
         for (_, code) in &c.codes {
             let txt = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
             match code[0] & 0x0F {
@@ -1356,6 +1528,7 @@ impl SimDisc {
         self.cd_text.clear();
         self.mcn = None;
         self.isrc.clear();
+        self.index0.clear();
         let _ = self.data.lock().clear();
     }
 

@@ -100,7 +100,7 @@ pub fn hash_reader(r: &mut dyn Read, ctx: &Ctx, total_bytes: u64) -> Result<Dige
     Ok(h.finish())
 }
 
-fn is_media_error(e: &MmcError) -> bool {
+pub(crate) fn is_media_error(e: &MmcError) -> bool {
     matches!(e.class(), Some(SenseClass::Media) | Some(SenseClass::Hardware) | Some(SenseClass::Aborted))
 }
 

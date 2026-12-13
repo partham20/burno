@@ -107,7 +107,7 @@ pub fn print_digests(d: &Digests, out: &mut dyn Write) -> Res {
     Ok(())
 }
 
-fn one_x<T: ScsiTransport>(d: &mut Drive<T>) -> f64 {
+pub fn one_x<T: ScsiTransport>(d: &mut Drive<T>) -> f64 {
     d.current_profile().map(burno_core::perf::one_x_kbps).unwrap_or(1385.0)
 }
 
@@ -421,7 +421,7 @@ pub fn audio<T: ScsiTransport + 'static>(
     if a.cd_text {
         layout.cd_text = Some(text);
     }
-    burn_layout(d, layout, cd.options(false), cd.dry_run, out)
+    burn_layout(d, layout, cd.options(cd.verify_offset.is_some()), cd.dry_run, out)
 }
 
 /// Burn a .cue sheet (with its BIN / audio files).

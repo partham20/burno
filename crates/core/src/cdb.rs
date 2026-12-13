@@ -31,6 +31,8 @@ pub mod op {
     pub const SET_STREAMING: u8 = 0xB6;
     pub const READ_12: u8 = 0xA8;
     pub const READ_DISC_STRUCTURE: u8 = 0xAD;
+    pub const READ_CD: u8 = 0xBE;
+    pub const READ_SUB_CHANNEL: u8 = 0x42;
 }
 
 /// TEST UNIT READY (SPC): 6 bytes, no data.
@@ -172,6 +174,21 @@ pub fn read12(lba: u32, blocks: u32, streaming: bool) -> [u8; 12] {
     let l = lba.to_be_bytes();
     let n = blocks.to_be_bytes();
     [op::READ_12, 0, l[0], l[1], l[2], l[3], n[0], n[1], n[2], n[3], (streaming as u8) << 7, 0]
+}
+
+/// READ CD. `sector_type` bits 4:2 of byte 1 (0 any, 1 CD-DA, 2 Mode 1, 3 Mode 2 formless,
+/// 4 Mode 2 Form 1, 5 Form 2); `flags` byte 9 (F8h = full 2352, 10h = user data, |02h = C2 pointers);
+/// `sub` byte 10 (0 none, 1 raw P-W, 2 formatted Q).
+pub fn read_cd(lba: u32, blocks: u32, sector_type: u8, flags: u8, sub: u8) -> [u8; 12] {
+    let l = lba.to_be_bytes();
+    let n = blocks.to_be_bytes();
+    [op::READ_CD, sector_type << 2, l[0], l[1], l[2], l[3], n[1], n[2], n[3], flags, sub, 0]
+}
+
+/// READ SUB-CHANNEL, SubQ=1, `format` 02h MCN / 03h ISRC of `track`.
+pub fn read_sub_channel(format: u8, track: u8, alloc: u16) -> [u8; 10] {
+    let a = alloc.to_be_bytes();
+    [op::READ_SUB_CHANNEL, 0, 0x40, format, 0, 0, track, a[0], a[1], 0]
 }
 
 /// SET CD SPEED. kB/s; FFFFh = maximum. Rotation control 0 (CLV).
