@@ -15,6 +15,7 @@ use crate::mock::{respond_in, MockSpec};
 use crate::modepage::{self, Capabilities};
 use crate::perf::{encode_write_speeds, WriteSpeed};
 use crate::sense::{SenseBuf, SenseKey};
+use crate::store::Store;
 use crate::structure::{encode as mid_enc, DvdPhysical, MediaId};
 use crate::toc::{Atip, Msf, RawToc, RawTocEntry, Toc, TocEntry, LEAD_OUT};
 use crate::transport::{status, DataDir, DriveId, Platform, ScsiReply, ScsiTransport, TransportError};
@@ -67,7 +68,11 @@ pub struct SimDisc {
     pub cd_text: Vec<[u8; 18]>,
     pub write_speeds_kbps: Vec<u32>,
     /// Written block payloads; unwritten recorded blocks read as [`pattern`].
-    pub data: BTreeMap<u32, Vec<u8>>,
+    pub data: Store,
+    /// When true, unwritten blocks read as zeros instead of [`pattern`] (image-backed discs).
+    pub zero_fill: bool,
+    /// LBA → remaining failures (MEDIUM ERROR 11/00 "unrecovered read error"); 255 = always.
+    pub bad: BTreeMap<u32, u8>,
 }
 
 /// Deterministic content of blocks that were never written explicitly (pressed discs).
@@ -115,7 +120,9 @@ impl SimDisc {
             atip: None,
             cd_text: Vec::new(),
             write_speeds_kbps: speeds.to_vec(),
-            data: BTreeMap::new(),
+            data: Store::mem(),
+            zero_fill: false,
+            bad: BTreeMap::new(),
         }
     }
 
@@ -152,13 +159,18 @@ impl SimDisc {
         d
     }
 
-    /// Pressed single-layer DVD-ROM with one data track.
-    pub fn dvd_rom(blocks: u32) -> Self {
-        let mut d = Self::blank(0x10, blocks, &[]);
+    /// Pressed disc (CD-ROM 08h, DVD-ROM 10h, BD-ROM 40h) with one data track.
+    pub fn rom(profile: u16, blocks: u32) -> Self {
+        let mut d = Self::blank(profile, blocks, &[]);
         d.tracks[0].recorded = blocks;
         d.tracks[0].closed = true;
         d.finalized = true;
         d
+    }
+
+    /// Pressed single-layer DVD-ROM with one data track.
+    pub fn dvd_rom(blocks: u32) -> Self {
+        Self::rom(0x10, blocks)
     }
 
     /// Blank 80-minute CD-R.
@@ -439,13 +451,11 @@ impl SimDisc {
 
     /// Payload of one block as read by READ(10)/(12) (2048) or READ CD (2352 audio).
     pub fn block(&self, lba: u32, len: usize) -> Vec<u8> {
-        match self.data.get(&lba) {
-            Some(b) => {
-                let mut v = b.clone();
-                v.resize(len, 0);
-                v
-            }
-            None => pattern(lba, len),
+        let mut v = vec![0u8; len];
+        match self.data.lock().read(lba, &mut v) {
+            Ok(true) => v,
+            _ if self.zero_fill => vec![0u8; len],
+            _ => pattern(lba, len),
         }
     }
 }
@@ -469,6 +479,9 @@ pub struct SimDrive {
     pub history: Vec<Vec<u8>>,
     pub align: usize,
     pub max_xfer: usize,
+    /// Last speeds requested by SET CD SPEED / SET STREAMING (kB/s, FFFFh = max).
+    pub read_kbps: u32,
+    pub write_kbps: u32,
     events: VecDeque<MediaEventCode>,
     unit_attention: Option<SenseBuf>,
     injections: VecDeque<SenseBuf>,
@@ -510,6 +523,8 @@ impl SimDrive {
             history: Vec::new(),
             align: 1,
             max_xfer: 64 * 1024,
+            read_kbps: 0xFFFF,
+            write_kbps: 0xFFFF,
             events: VecDeque::new(),
             unit_attention: None,
             injections: VecDeque::new(),
@@ -737,7 +752,10 @@ impl SimDrive {
                 send(data, &modepage::encode_sense10(&p), alloc16(7))
             }
             op::READ_10 | op::READ_12 => {
-                let d = disc!();
+                if let Err(r) = self.need_disc() {
+                    return r;
+                }
+                let d = self.disc.as_mut().unwrap();
                 let lba = be32(cdb, 2);
                 let n = if cdb[0] == op::READ_10 { be16(cdb, 7) as u32 } else { be32(cdb, 6) };
                 if lba.checked_add(n).is_none_or(|e| e > d.readable_end()) {
@@ -746,16 +764,46 @@ impl SimDrive {
                 if (lba..lba + n).any(|l| d.track_at(l).is_some_and(|t| t.audio)) {
                     return illegal(0x64, 0x00);
                 }
-                match data {
-                    DataDir::In(b) if b.len() >= n as usize * DATA_BLOCK => {
-                        for i in 0..n {
-                            let o = i as usize * DATA_BLOCK;
-                            b[o..o + DATA_BLOCK].copy_from_slice(&d.block(lba + i, DATA_BLOCK));
-                        }
-                        ScsiReply::good(n as usize * DATA_BLOCK)
-                    }
-                    _ => illegal(0x24, 0x00),
+                let DataDir::In(b) = data else { return illegal(0x24, 0x00) };
+                if b.len() < n as usize * DATA_BLOCK {
+                    return illegal(0x24, 0x00);
                 }
+                for i in 0..n {
+                    if let Some(c) = d.bad.get_mut(&(lba + i)) {
+                        if *c != 255 {
+                            *c -= 1;
+                            if *c == 0 {
+                                d.bad.remove(&(lba + i));
+                            }
+                        }
+                        let mut r = sense(SenseKey::MediumError, 0x11, 0x00);
+                        r.transferred = i as usize * DATA_BLOCK;
+                        return r;
+                    }
+                    let o = i as usize * DATA_BLOCK;
+                    b[o..o + DATA_BLOCK].copy_from_slice(&d.block(lba + i, DATA_BLOCK));
+                }
+                ScsiReply::good(n as usize * DATA_BLOCK)
+            }
+            op::SET_CD_SPEED => {
+                self.read_kbps = be16(cdb, 2) as u32;
+                self.write_kbps = be16(cdb, 4) as u32;
+                ScsiReply::good(0)
+            }
+            op::SET_STREAMING => {
+                let DataDir::Out(p) = data else { return illegal(0x24, 0x00) };
+                if cdb[8] != 0 || p.len() < 28 {
+                    return illegal(0x24, 0x00);
+                }
+                if p[0] & 1 != 0 {
+                    self.read_kbps = 0xFFFF;
+                    self.write_kbps = 0xFFFF;
+                } else {
+                    let rate = |size: u32, ms: u32| if ms == 0 { 0 } else { (size as u64 * 1000 / ms as u64) as u32 };
+                    self.read_kbps = rate(be32(p, 12), be32(p, 16));
+                    self.write_kbps = rate(be32(p, 20), be32(p, 24));
+                }
+                ScsiReply::good(0)
             }
             _ => illegal(0x20, 0x00),
         }

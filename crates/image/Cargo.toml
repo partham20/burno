@@ -1,0 +1,12 @@
+[package]
+name = "burno-image"
+description = "BurnO disc images: readers/writers and the image-backed virtual drive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+burno-core.workspace = true
+log.workspace = true

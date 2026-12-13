@@ -34,3 +34,17 @@ medium (type + MID if known), Windows version, admin or not, and attach the `--t
 | 12 | `media` right after inserting a disc | no spurious UNIT ATTENTION error | ☐ |
 | 13 | drive hidden from Explorer (no letter) | listed as `CdRomN` | ☐ |
 | 14 | M-DISC DVD/BD | `(M-DISC)` shown | ☐ |
+
+## M2 — read, speed, verify
+| # | Test | Expected | Result |
+|---|---|---|---|
+| 1 | `burno read E: dvd.iso` pressed DVD | image SHA-256 matches another ripper (e.g. ImgBurn) | ☐ |
+| 2 | same with BD-ROM (non-AACS data disc) | matches | ☐ |
+| 3 | CD-ROM mode 1 | matches; no run-out warning on pressed disc | ☐ |
+| 4 | TAO CD-R written by other software | 2-block run-out trimmed, image still mounts | ☐ |
+| 5 | scratched disc, `--skip-errors` | bad LBAs listed, rest of image intact | ☐ |
+| 6 | `--speed 4` on DVD | drive audibly slower; `--trace` shows `B6` accepted | ☐ |
+| 7 | `burno speed E: max` | restores | ☐ |
+| 8 | `burno verify E: dvd.iso` after #1 | OK | ☐ |
+| 9 | Ctrl-C during read | stops within a second, partial file removed | ☐ |
+| 10 | throughput: 4.7 GB DVD | time comparable to other tools | ☐ |

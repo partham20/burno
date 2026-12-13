@@ -19,12 +19,26 @@ pub enum MmcError {
     /// Drive or medium lacks a required feature.
     Unsupported(&'static str),
     Cancelled,
+    /// A command failed at this block address.
+    At {
+        lba: u32,
+        source: Box<MmcError>,
+    },
+    /// Host-side file error (image source/sink).
+    Io(std::io::Error),
+    /// Verify found different data at this block.
+    Mismatch {
+        lba: u32,
+    },
+    /// Request cannot be satisfied (image larger than free space, wrong medium, ...).
+    Invalid(String),
 }
 
 impl MmcError {
     pub fn sense(&self) -> Option<&Sense> {
         match self {
             MmcError::Check(s) => Some(s),
+            MmcError::At { source, .. } => source.sense(),
             _ => None,
         }
     }
@@ -43,6 +57,10 @@ impl fmt::Display for MmcError {
             MmcError::BadResponse(w) => write!(f, "bad response: {w}"),
             MmcError::Unsupported(w) => write!(f, "unsupported: {w}"),
             MmcError::Cancelled => write!(f, "cancelled"),
+            MmcError::At { lba, source } => write!(f, "{source} at LBA {lba}"),
+            MmcError::Io(e) => write!(f, "{e}"),
+            MmcError::Mismatch { lba } => write!(f, "data mismatch at LBA {lba}"),
+            MmcError::Invalid(w) => write!(f, "{w}"),
         }
     }
 }
@@ -52,5 +70,11 @@ impl std::error::Error for MmcError {}
 impl From<TransportError> for MmcError {
     fn from(e: TransportError) -> Self {
         MmcError::Transport(e)
+    }
+}
+
+impl From<std::io::Error> for MmcError {
+    fn from(e: std::io::Error) -> Self {
+        MmcError::Io(e)
     }
 }

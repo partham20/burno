@@ -1,6 +1,7 @@
 //! `burno` command-line interface.
 
 mod media;
+mod ops;
 
 use burno_core::config::{feature_name, interface_name, profile_name, Rt};
 use burno_core::logging::LoggingTransport;
@@ -22,6 +23,10 @@ struct Cli {
     /// Use built-in synthetic drives instead of real hardware
     #[arg(long, global = true)]
     mock: bool,
+    /// Virtual drive backed by a file: `image.iso` (pressed disc) or `MEDIA:out.img` for a
+    /// blank disc (cd-r, cd-rw, dvd-r, dvd-rw, dvd+r, dvd+r-dl, dvd+rw, bd-r, bd-re). Repeatable.
+    #[arg(long = "virtual", global = true, value_name = "SPEC")]
+    virt: Vec<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -45,6 +50,34 @@ enum Cmd {
     Lock { drive: String },
     /// Allow the tray to be opened again
     Unlock { drive: String },
+    /// Copy the disc's data area to an ISO image
+    Read {
+        drive: String,
+        /// Output image file
+        out: std::path::PathBuf,
+        /// Read speed in x (default: maximum)
+        #[arg(long)]
+        speed: Option<f64>,
+        /// Per-block retries after a read error
+        #[arg(long, default_value_t = 3)]
+        retries: u8,
+        /// Zero-fill unreadable blocks instead of stopping
+        #[arg(long)]
+        skip_errors: bool,
+    },
+    /// Compare the disc with an image, sector by sector
+    Verify { drive: String, image: std::path::PathBuf },
+    /// MD5 and SHA-256 of a disc's data area or of an image file
+    Hash {
+        /// Drive, or path to an image file
+        target: String,
+    },
+    /// Set the drive's read and write speed
+    Speed {
+        drive: String,
+        /// Speed in x, or `max`
+        speed: String,
+    },
 }
 
 fn main() -> ExitCode {
@@ -52,7 +85,15 @@ fn main() -> ExitCode {
     let level = if cli.trace { log::LevelFilter::Trace } else { log::LevelFilter::Warn };
     env_logger::Builder::new().filter_level(level).format_timestamp_millis().init();
     let mut out = std::io::stdout().lock();
-    let r = if cli.mock { run(&SimPlatform::default(), &cli.cmd, &mut out) } else { native(&cli.cmd, &mut out) };
+    ops::install_ctrlc();
+    let r = if cli.mock {
+        run(&SimPlatform::default(), &cli.cmd, &mut out)
+    } else if !cli.virt.is_empty() {
+        let specs: Vec<_> = cli.virt.iter().map(|s| burno_image::VirtualSpec::parse(s)).collect();
+        burno_image::VirtualPlatform::new(&specs).map_err(|e| e.into()).and_then(|p| run(&p, &cli.cmd, &mut out))
+    } else {
+        native(&cli.cmd, &mut out)
+    };
     match r {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -72,7 +113,10 @@ fn native(_: &Cmd, _: &mut dyn Write) -> Res {
     Err("no native drive access on this OS yet (Windows only for now); try --mock".into())
 }
 
-fn run<P: Platform>(p: &P, cmd: &Cmd, out: &mut dyn Write) -> Res {
+fn run<P: Platform>(p: &P, cmd: &Cmd, out: &mut dyn Write) -> Res
+where
+    P::Transport: 'static,
+{
     match cmd {
         Cmd::Drives => drives(p, out),
         Cmd::Info { drive } => info(p, &resolve(p, drive)?, out),
@@ -81,6 +125,26 @@ fn run<P: Platform>(p: &P, cmd: &Cmd, out: &mut dyn Write) -> Res {
         Cmd::Load { drive } => Ok(open(p, &resolve(p, drive)?)?.load()?),
         Cmd::Lock { drive } => Ok(open(p, &resolve(p, drive)?)?.lock(true)?),
         Cmd::Unlock { drive } => Ok(open(p, &resolve(p, drive)?)?.lock(false)?),
+        Cmd::Read { drive, out: path, speed, retries, skip_errors } => {
+            let o = burno_core::read::ReadOptions { retries: *retries, skip_errors: *skip_errors, speed_x: *speed };
+            ops::read(open(p, &resolve(p, drive)?)?, path, o, out)
+        }
+        Cmd::Verify { drive, image } => ops::verify(open(p, &resolve(p, drive)?)?, image, out),
+        Cmd::Hash { target } => {
+            let path = std::path::Path::new(target);
+            if path.is_file() {
+                ops::hash_file(path, out)
+            } else {
+                ops::hash_disc(open(p, &resolve(p, target)?)?, out)
+            }
+        }
+        Cmd::Speed { drive, speed } => {
+            let x = if speed.eq_ignore_ascii_case("max") { None } else { Some(speed.trim_end_matches('x').parse()?) };
+            let mut d = open(p, &resolve(p, drive)?)?;
+            let prof = d.current_profile()?;
+            d.set_speed(prof, x, x)?;
+            Ok(())
+        }
     }
 }
 
@@ -230,6 +294,34 @@ mod tests {
         for c in [Cmd::Eject { drive: "0".into() }, Cmd::Load { drive: "0".into() }, Cmd::Lock { drive: "0".into() }] {
             run_str(c);
         }
+    }
+
+    #[test]
+    fn read_verify_hash_virtual() {
+        let dir = std::env::temp_dir().join(format!("burno-cli-m2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("src.iso");
+        let img: Vec<u8> = (0..500 * 2048u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&src, &img).unwrap();
+        let vp = burno_image::VirtualPlatform::new(&[burno_image::VirtualSpec::Rom(src.clone())]).unwrap();
+        let go = |cmd: Cmd| {
+            let mut v = Vec::new();
+            run(&vp, &cmd, &mut v).unwrap();
+            String::from_utf8(v).unwrap()
+        };
+        let dst = dir.join("copy.iso");
+        let s = go(Cmd::Read { drive: "0".into(), out: dst.clone(), speed: Some(8.0), retries: 1, skip_errors: false });
+        assert!(s.contains("Read       500 blocks"), "{s}");
+        assert_eq!(std::fs::read(&dst).unwrap(), img);
+        let s2 = go(Cmd::Verify { drive: "VIRT0".into(), image: src.clone() });
+        assert!(s2.contains("Verify     OK"), "{s2}");
+        let h1 = go(Cmd::Hash { target: src.to_str().unwrap().into() });
+        let h2 = go(Cmd::Hash { target: "0".into() });
+        let sha = |s: &str| s.lines().find(|l| l.starts_with("SHA-256")).unwrap().to_string();
+        assert_eq!(sha(&h1), sha(&h2));
+        assert!(s.contains(&sha(&h1)));
+        go(Cmd::Speed { drive: "0".into(), speed: "max".into() });
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
