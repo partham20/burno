@@ -4,7 +4,20 @@ pub mod op {
     pub const TEST_UNIT_READY: u8 = 0x00;
     pub const REQUEST_SENSE: u8 = 0x03;
     pub const INQUIRY: u8 = 0x12;
+    pub const START_STOP_UNIT: u8 = 0x1B;
+    pub const PREVENT_ALLOW: u8 = 0x1E;
+    pub const READ_FORMAT_CAPACITIES: u8 = 0x23;
+    pub const READ_CAPACITY: u8 = 0x25;
+    pub const READ_TOC: u8 = 0x43;
     pub const GET_CONFIGURATION: u8 = 0x46;
+    pub const GESN: u8 = 0x4A;
+    pub const READ_DISC_INFO: u8 = 0x51;
+    pub const READ_TRACK_INFO: u8 = 0x52;
+    pub const MODE_SENSE_10: u8 = 0x5A;
+    pub const GET_PERFORMANCE: u8 = 0xAC;
+    pub const READ_10: u8 = 0x28;
+    pub const READ_12: u8 = 0xA8;
+    pub const READ_DISC_STRUCTURE: u8 = 0xAD;
 }
 
 /// TEST UNIT READY (SPC): 6 bytes, no data.
@@ -41,9 +54,131 @@ pub fn get_configuration(rt: Rt, start: u16, alloc: u16) -> [u8; 10] {
     [op::GET_CONFIGURATION, rt as u8, s[0], s[1], 0, 0, 0, a[0], a[1], 0]
 }
 
+fn be16(v: u16) -> [u8; 2] {
+    v.to_be_bytes()
+}
+
+/// START STOP UNIT: eject = (loej, !start), load = (loej, start).
+pub fn start_stop(immed: bool, loej: bool, start: bool) -> [u8; 6] {
+    [op::START_STOP_UNIT, immed as u8, 0, 0, ((loej as u8) << 1) | start as u8, 0]
+}
+
+/// PREVENT ALLOW MEDIUM REMOVAL (prevent = lock tray).
+pub fn prevent_allow(prevent: bool) -> [u8; 6] {
+    [op::PREVENT_ALLOW, 0, 0, 0, prevent as u8, 0]
+}
+
+/// READ CAPACITY(10): 8-byte response.
+pub fn read_capacity() -> [u8; 10] {
+    [op::READ_CAPACITY, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+pub fn read_format_capacities(alloc: u16) -> [u8; 10] {
+    let a = be16(alloc);
+    [op::READ_FORMAT_CAPACITIES, 0, 0, 0, 0, 0, 0, a[0], a[1], 0]
+}
+
+/// READ DISC INFORMATION, data type 000b (standard).
+pub fn read_disc_info(alloc: u16) -> [u8; 10] {
+    let a = be16(alloc);
+    [op::READ_DISC_INFO, 0, 0, 0, 0, 0, 0, a[0], a[1], 0]
+}
+
+/// Address/Number Type of READ TRACK INFORMATION.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackAddr {
+    Lba(u32),
+    Track(u32),
+    Session(u32),
+}
+
+/// Track number FFh: the invisible/incomplete track (CD) or next open track.
+pub const INVISIBLE_TRACK: u32 = 0xFF;
+
+pub fn read_track_info(addr: TrackAddr, alloc: u16) -> [u8; 10] {
+    let (ty, v) = match addr {
+        TrackAddr::Lba(v) => (0u8, v),
+        TrackAddr::Track(v) => (1, v),
+        TrackAddr::Session(v) => (2, v),
+    };
+    let v = v.to_be_bytes();
+    let a = be16(alloc);
+    [op::READ_TRACK_INFO, ty, v[0], v[1], v[2], v[3], 0, a[0], a[1], 0]
+}
+
+/// READ TOC/PMA/ATIP format field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TocFormat {
+    Toc = 0,
+    SessionInfo = 1,
+    FullToc = 2,
+    Pma = 3,
+    Atip = 4,
+    CdText = 5,
+}
+
+pub fn read_toc(fmt: TocFormat, msf: bool, track: u8, alloc: u16) -> [u8; 10] {
+    let a = be16(alloc);
+    [op::READ_TOC, (msf as u8) << 1, fmt as u8, 0, 0, 0, track, a[0], a[1], 0]
+}
+
+/// GET EVENT STATUS NOTIFICATION, polled, media class only.
+pub fn gesn_media(alloc: u16) -> [u8; 10] {
+    let a = be16(alloc);
+    [op::GESN, 1, 0, 0, 0x10, 0, 0, a[0], a[1], 0]
+}
+
+/// MODE SENSE(10) with DBD=1. `pc`: 0 current, 1 changeable, 2 default, 3 saved.
+pub fn mode_sense10(page: u8, pc: u8, alloc: u16) -> [u8; 10] {
+    let a = be16(alloc);
+    [op::MODE_SENSE_10, 0x08, ((pc & 3) << 6) | (page & 0x3F), 0, 0, 0, 0, a[0], a[1], 0]
+}
+
+/// GET PERFORMANCE type 03h (write speed descriptors).
+pub fn get_performance_write_speeds(max_desc: u16) -> [u8; 12] {
+    let m = be16(max_desc);
+    [op::GET_PERFORMANCE, 0, 0, 0, 0, 0, 0, 0, m[0], m[1], 0x03, 0]
+}
+
+/// READ DISC STRUCTURE. `media`: 0 DVD/HD DVD, 1 BD.
+pub fn read_disc_structure(media: u8, addr: u32, layer: u8, format: u8, alloc: u16) -> [u8; 12] {
+    let v = addr.to_be_bytes();
+    let a = be16(alloc);
+    [op::READ_DISC_STRUCTURE, media & 0x0F, v[0], v[1], v[2], v[3], layer, format, a[0], a[1], 0, 0]
+}
+
+/// READ(10), 2048-byte blocks on data tracks.
+pub fn read10(lba: u32, blocks: u16) -> [u8; 10] {
+    let l = lba.to_be_bytes();
+    let n = blocks.to_be_bytes();
+    [op::READ_10, 0, l[0], l[1], l[2], l[3], 0, n[0], n[1], 0]
+}
+
+/// READ(12) with streaming bit (BD/DVD read without defect retries) when `streaming`.
+pub fn read12(lba: u32, blocks: u32, streaming: bool) -> [u8; 12] {
+    let l = lba.to_be_bytes();
+    let n = blocks.to_be_bytes();
+    [op::READ_12, 0, l[0], l[1], l[2], l[3], n[0], n[1], n[2], n[3], (streaming as u8) << 7, 0]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn m1_layouts() {
+        assert_eq!(start_stop(false, true, false), [0x1B, 0, 0, 0, 0x02, 0]);
+        assert_eq!(start_stop(true, true, true), [0x1B, 1, 0, 0, 0x03, 0]);
+        assert_eq!(prevent_allow(true), [0x1E, 0, 0, 0, 1, 0]);
+        assert_eq!(read_disc_info(34), [0x51, 0, 0, 0, 0, 0, 0, 0, 34, 0]);
+        assert_eq!(read_track_info(TrackAddr::Track(0xFF), 48), [0x52, 1, 0, 0, 0, 0xFF, 0, 0, 48, 0]);
+        assert_eq!(read_track_info(TrackAddr::Lba(0x01020304), 48)[..6], [0x52, 0, 1, 2, 3, 4]);
+        assert_eq!(read_toc(TocFormat::Atip, true, 0, 0x100), [0x43, 2, 4, 0, 0, 0, 0, 1, 0, 0]);
+        assert_eq!(gesn_media(8), [0x4A, 1, 0, 0, 0x10, 0, 0, 0, 8, 0]);
+        assert_eq!(mode_sense10(0x2A, 0, 0x100), [0x5A, 0x08, 0x2A, 0, 0, 0, 0, 1, 0, 0]);
+        assert_eq!(get_performance_write_speeds(32), [0xAC, 0, 0, 0, 0, 0, 0, 0, 0, 32, 3, 0]);
+        assert_eq!(read_disc_structure(1, 0, 0, 0, 0x1004), [0xAD, 1, 0, 0, 0, 0, 0, 0, 0x10, 4, 0, 0]);
+    }
+
     #[test]
     fn layouts() {
         assert_eq!(test_unit_ready(), [0; 6]);

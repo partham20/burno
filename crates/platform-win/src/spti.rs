@@ -18,8 +18,8 @@ use windows_sys::Win32::Storage::IscsiDisc::{
     SCSI_PASS_THROUGH_DIRECT,
 };
 use windows_sys::Win32::System::Ioctl::{
-    PropertyStandardQuery, StorageAdapterProperty, IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_ADAPTER_DESCRIPTOR,
-    STORAGE_PROPERTY_QUERY,
+    PropertyStandardQuery, StorageAdapterProperty, IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_QUERY_PROPERTY,
+    STORAGE_ADAPTER_DESCRIPTOR, STORAGE_DEVICE_NUMBER, STORAGE_PROPERTY_QUERY,
 };
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_CDROM;
 use windows_sys::Win32::System::IO::DeviceIoControl;
@@ -202,6 +202,36 @@ impl ScsiTransport for SptiTransport {
 /// Drives without a letter are not listed yet (see docs/milestones/M0.md).
 pub struct WinPlatform;
 
+/// Storage device number of a CD-ROM class device, opened with no access rights (query only).
+fn device_number(path: &str) -> Option<u32> {
+    let p = wide(path);
+    // SAFETY: `p` is NUL-terminated and outlives the call; zero access only allows queries.
+    let h =
+        unsafe { CreateFileW(p.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, null_mut()) };
+    if h == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    // SAFETY: plain-old-data struct, all-zero is valid.
+    let mut sdn: STORAGE_DEVICE_NUMBER = unsafe { zeroed() };
+    let mut ret = 0u32;
+    // SAFETY: `h` is a valid handle; output buffer is `sdn` with its exact size; no input buffer.
+    let ok = unsafe {
+        DeviceIoControl(
+            h,
+            IOCTL_STORAGE_GET_DEVICE_NUMBER,
+            null(),
+            0,
+            &mut sdn as *mut _ as *mut c_void,
+            size_of::<STORAGE_DEVICE_NUMBER>() as u32,
+            &mut ret,
+            null_mut(),
+        )
+    };
+    // SAFETY: `h` came from CreateFileW above and is closed exactly once.
+    unsafe { CloseHandle(h) };
+    (ok != 0).then_some(sdn.DeviceNumber)
+}
+
 impl Platform for WinPlatform {
     type Transport = SptiTransport;
 
@@ -221,6 +251,15 @@ impl Platform for WinPlatform {
             // SAFETY: `root` is NUL-terminated and outlives the call.
             if unsafe { GetDriveTypeW(root.as_ptr()) } == DRIVE_CDROM {
                 v.push(DriveId { name: format!("{l}:"), path: format!(r"\\.\{l}:") });
+            }
+        }
+        // Drives without a letter (hidden by policy or not yet mounted) via \\.\CdRomN.
+        let lettered: Vec<u32> = v.iter().filter_map(|d| device_number(&d.path)).collect();
+        for n in 0..32u32 {
+            let path = format!(r"\\.\CdRom{n}");
+            match device_number(&path) {
+                Some(dn) if !lettered.contains(&dn) => v.push(DriveId { name: format!("CdRom{n}"), path }),
+                _ => {}
             }
         }
         Ok(v)

@@ -1,8 +1,10 @@
 //! `burno` command-line interface.
 
+mod media;
+
 use burno_core::config::{feature_name, interface_name, profile_name, Rt};
 use burno_core::logging::LoggingTransport;
-use burno_core::mock::MockPlatform;
+use burno_core::sim::SimPlatform;
 use burno_core::{Drive, DriveId, MmcError, Platform};
 use clap::{Parser, Subcommand};
 use std::error::Error;
@@ -33,6 +35,16 @@ enum Cmd {
         /// Drive letter (E or E:), index from `burno drives`, or OS path
         drive: String,
     },
+    /// Show the loaded disc: type, status, tracks, TOC, capacity, media ID, speeds
+    Media { drive: String },
+    /// Open the tray
+    Eject { drive: String },
+    /// Close the tray
+    Load { drive: String },
+    /// Prevent the tray from being opened by its button
+    Lock { drive: String },
+    /// Allow the tray to be opened again
+    Unlock { drive: String },
 }
 
 fn main() -> ExitCode {
@@ -40,7 +52,7 @@ fn main() -> ExitCode {
     let level = if cli.trace { log::LevelFilter::Trace } else { log::LevelFilter::Warn };
     env_logger::Builder::new().filter_level(level).format_timestamp_millis().init();
     let mut out = std::io::stdout().lock();
-    let r = if cli.mock { run(&MockPlatform::default(), &cli.cmd, &mut out) } else { native(&cli.cmd, &mut out) };
+    let r = if cli.mock { run(&SimPlatform::default(), &cli.cmd, &mut out) } else { native(&cli.cmd, &mut out) };
     match r {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -64,14 +76,19 @@ fn run<P: Platform>(p: &P, cmd: &Cmd, out: &mut dyn Write) -> Res {
     match cmd {
         Cmd::Drives => drives(p, out),
         Cmd::Info { drive } => info(p, &resolve(p, drive)?, out),
+        Cmd::Media { drive } => media::media(&mut open(p, &resolve(p, drive)?)?, out),
+        Cmd::Eject { drive } => Ok(open(p, &resolve(p, drive)?)?.eject()?),
+        Cmd::Load { drive } => Ok(open(p, &resolve(p, drive)?)?.load()?),
+        Cmd::Lock { drive } => Ok(open(p, &resolve(p, drive)?)?.lock(true)?),
+        Cmd::Unlock { drive } => Ok(open(p, &resolve(p, drive)?)?.lock(false)?),
     }
 }
 
-fn open<P: Platform>(p: &P, id: &DriveId) -> Result<Drive<LoggingTransport<P::Transport>>, MmcError> {
+pub(crate) fn open<P: Platform>(p: &P, id: &DriveId) -> Result<Drive<LoggingTransport<P::Transport>>, MmcError> {
     Ok(Drive::new(LoggingTransport::new(p.open(id)?, id.name.clone())))
 }
 
-fn medium(p: u16) -> String {
+pub(crate) fn medium(p: u16) -> String {
     if p == 0 {
         "none".into()
     } else {
@@ -168,7 +185,7 @@ mod tests {
 
     fn run_str(cmd: Cmd) -> String {
         let mut v = Vec::new();
-        run(&MockPlatform::default(), &cmd, &mut v).unwrap();
+        run(&SimPlatform::default(), &cmd, &mut v).unwrap();
         String::from_utf8(v).unwrap()
     }
 
@@ -193,8 +210,31 @@ mod tests {
     }
 
     #[test]
+    fn media_mock() {
+        let s = run_str(Cmd::Media { drive: "3".into() });
+        assert!(s.contains("Medium     DVD+R (001Bh)"), "{s}");
+        assert!(s.contains("Status     empty"), "{s}");
+        assert!(s.contains("Media ID   MKM/003 rev 0"), "{s}");
+        assert!(s.contains("Free       2295104 blocks (4.70 GB)"), "{s}");
+        assert!(s.contains("Speeds     16x 8x 4x 2.4x"), "{s}");
+        let s = run_str(Cmd::Media { drive: "2".into() });
+        assert!(s.contains("Status     finalized"), "{s}");
+        assert!(s.contains("   2  1  audio"), "{s}");
+        assert!(s.contains("lead-out at 30000"), "{s}");
+        let mut v = Vec::new();
+        assert!(run(&SimPlatform::default(), &Cmd::Media { drive: "1".into() }, &mut v).is_err());
+    }
+
+    #[test]
+    fn tray_cmds() {
+        for c in [Cmd::Eject { drive: "0".into() }, Cmd::Load { drive: "0".into() }, Cmd::Lock { drive: "0".into() }] {
+            run_str(c);
+        }
+    }
+
+    #[test]
     fn resolve_forms() {
-        let p = MockPlatform::default();
+        let p = SimPlatform::default();
         assert_eq!(resolve(&p, "1").unwrap().name, "MOCK1");
         assert_eq!(resolve(&p, "mock:0").unwrap().name, "MOCK0");
         assert!(resolve(&p, "Z").is_err());

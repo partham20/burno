@@ -6,15 +6,24 @@
 #![forbid(unsafe_code)]
 
 pub mod buf;
+pub mod bytes;
 pub mod cdb;
 pub mod config;
 pub mod drive;
 pub mod error;
+pub mod events;
 pub mod hex;
+pub mod info;
 pub mod inquiry;
 pub mod logging;
+pub mod media;
 pub mod mock;
+pub mod modepage;
+pub mod perf;
 pub mod sense;
+pub mod sim;
+pub mod structure;
+pub mod toc;
 pub mod transport;
 
 pub use drive::Drive;
