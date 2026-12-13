@@ -141,7 +141,8 @@ impl CdText {
         }
         let mut out = CdText::new(first);
         for ty in TEXT_TYPES {
-            let mut ps: Vec<&[u8; 18]> = packs.iter().filter(|p| p[0] == ty && p[3] & 0x70 == 0 && pack_ok(p)).collect();
+            let mut ps: Vec<&[u8; 18]> =
+                packs.iter().filter(|p| p[0] == ty && p[3] & 0x70 == 0 && pack_ok(p)).collect();
             ps.sort_by_key(|p| p[2]);
             ps.dedup_by_key(|p| p[2]);
             let Some(start) = ps.first().map(|p| p[1]) else { continue };

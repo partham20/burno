@@ -127,7 +127,11 @@ impl CueSheet {
 
     /// Track numbers with their index-1 LBA and control nibble, in order.
     pub fn tracks(&self) -> Vec<(u8, i32, u8)> {
-        self.entries.iter().filter(|e| e.index == 1 && e.tno != LEAD_OUT_TNO).map(|e| (e.tno, e.lba, e.ctl_adr >> 4)).collect()
+        self.entries
+            .iter()
+            .filter(|e| e.index == 1 && e.tno != LEAD_OUT_TNO)
+            .map(|e| (e.tno, e.lba, e.ctl_adr >> 4))
+            .collect()
     }
 
     /// Parse and sanity-check (lead-in first, lead-out last, addresses non-decreasing).

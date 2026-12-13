@@ -106,6 +106,29 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Burn an audio CD from WAV, FLAC, MP3 or Ogg files (one track each)
+    Audio {
+        drive: String,
+        #[arg(required = true)]
+        files: Vec<std::path::PathBuf>,
+        #[command(flatten)]
+        cd: CdArgs,
+        /// Seconds of silence between tracks
+        #[arg(long, default_value_t = 2.0)]
+        gap: f64,
+        /// Write CD-Text from the files' tags (title, artist, album)
+        #[arg(long)]
+        cd_text: bool,
+        /// Album title for CD-Text (implies --cd-text)
+        #[arg(long)]
+        title: Option<String>,
+        /// Album artist for CD-Text (implies --cd-text)
+        #[arg(long)]
+        performer: Option<String>,
+        /// Media Catalog Number (13 digits)
+        #[arg(long)]
+        mcn: Option<String>,
+    },
     /// Build an ISO 9660 + Joliet image from files and folders
     Mkiso {
         out: std::path::PathBuf,
@@ -134,6 +157,46 @@ enum Cmd {
         /// Speed in x, or `max`
         speed: String,
     },
+}
+
+/// Options shared by the CD track burns (`audio`, `burn x.cue`).
+#[derive(clap::Args, Debug, Clone, Default)]
+pub struct CdArgs {
+    /// Write speed in x (default: maximum)
+    #[arg(long)]
+    pub speed: Option<f64>,
+    /// Simulate: laser off, nothing recorded
+    #[arg(long)]
+    pub test: bool,
+    /// Leave the disc appendable (e.g. CD-Extra: audio now, data session later)
+    #[arg(long)]
+    pub multisession: bool,
+    /// Track-At-Once instead of Session-At-Once (no CD-Text; drive-made gaps)
+    #[arg(long)]
+    pub tao: bool,
+    /// Skip SEND OPC power calibration
+    #[arg(long)]
+    pub no_opc: bool,
+    /// Turn off buffer underrun protection
+    #[arg(long)]
+    pub no_bufe: bool,
+    /// Show the track layout and stop
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+impl CdArgs {
+    fn options(&self, verify: bool) -> burno_core::burn::BurnOptions {
+        burno_core::burn::BurnOptions {
+            speed_x: self.speed,
+            test: self.test,
+            verify,
+            finalize: !self.multisession,
+            bufe: !self.no_bufe,
+            opc: !self.no_opc,
+            incremental: self.tao,
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -205,6 +268,16 @@ where
                 incremental: *incremental,
             };
             ops::burn(open(p, &resolve(p, drive)?)?, paths, fs, o, *dry_run, out)
+        }
+        Cmd::Audio { drive, files, cd, gap, cd_text, title, performer, mcn } => {
+            let a = ops::AudioArgs {
+                gap: *gap,
+                cd_text: *cd_text || title.is_some() || performer.is_some(),
+                title: title.clone(),
+                performer: performer.clone(),
+                mcn: mcn.clone(),
+            };
+            ops::audio(open(p, &resolve(p, drive)?)?, files, &a, cd, out)
         }
         Cmd::Mkiso { out: path, paths, fs } => ops::mkiso(path, paths, fs, out),
         Cmd::Erase { drive, full } => ops::erase(open(p, &resolve(p, drive)?)?, *full, out),
@@ -602,5 +675,115 @@ mod tests {
         assert_eq!(resolve(&p, "mock:0").unwrap().name, "MOCK0");
         assert!(resolve(&p, "Z").is_err());
         assert!(resolve(&p, "7").is_err());
+    }
+
+    #[test]
+    fn audio_cd_cue_and_cd_extra() {
+        let dir = std::env::temp_dir().join(format!("burno-cli-m8-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(dir.join("data/readme.txt"), b"extra").unwrap();
+        let wav = |name: &str, secs: u32| {
+            let n = 44_100 * secs * 4;
+            let mut v = burno_audio::decode::wav_header(n).to_vec();
+            v.extend((0..n).map(|i| (i % 253) as u8));
+            let p = dir.join(name);
+            std::fs::write(&p, v).unwrap();
+            p
+        };
+        let (a, b) = (wav("one.wav", 5), wav("two.wav", 4));
+        let disc = dir.join("cd.img");
+        let vp =
+            burno_image::VirtualPlatform::new(&[burno_image::VirtualSpec::parse(&format!("cd-r:{}", disc.display()))])
+                .unwrap();
+        let go = |c: Cmd| {
+            let mut v = Vec::new();
+            run(&vp, &c, &mut v).map(|_| String::from_utf8(v).unwrap())
+        };
+        let cd = CdArgs { multisession: true, ..Default::default() };
+        let s = go(Cmd::Audio {
+            drive: "0".into(),
+            files: vec![a.clone(), b.clone()],
+            cd: CdArgs { dry_run: true, ..cd.clone() },
+            gap: 2.0,
+            cd_text: false,
+            title: Some("Holiday".into()),
+            performer: None,
+            mcn: None,
+        })
+        .unwrap();
+        assert!(
+            s.contains("CD SAO: 2 tracks") && s.contains("Track 02   audio  00:04.00  \"two\"  (gap 00:02.00)"),
+            "{s}"
+        );
+        assert!(s.contains("CD-Text    yes"), "{s}");
+        let s = go(Cmd::Audio {
+            drive: "0".into(),
+            files: vec![a, b],
+            cd,
+            gap: 2.0,
+            cd_text: true,
+            title: None,
+            performer: None,
+            mcn: Some("1234567890123".into()),
+        })
+        .unwrap();
+        assert!(s.contains("Burned     2 tracks"), "{s}");
+        // CD-Extra: data session appended after the audio session.
+        let c = Cmd::Burn {
+            drive: "0".into(),
+            paths: vec![dir.join("data")],
+            fs: FsArgs::default(),
+            speed: None,
+            test: false,
+            multisession: false,
+            no_verify: false,
+            no_bufe: false,
+            no_opc: false,
+            incremental: false,
+            dry_run: false,
+        };
+        let s = go(c).unwrap();
+        assert!(s.contains("Session    new data session at LBA") && s.contains("Verify     OK"), "{s}");
+        let m = go(Cmd::Media { drive: "0".into() }).unwrap();
+        assert!(m.contains("Sessions") || m.contains("session"), "{m}");
+        drop(vp);
+        // BIN/CUE on a fresh disc.
+        let mut bin = Vec::new();
+        for s in 0..400u32 {
+            let mut sec = vec![(s % 200) as u8; 2352];
+            sec[..16].fill(0xEE);
+            bin.extend_from_slice(&sec);
+        }
+        std::fs::write(dir.join("game.bin"), &bin).unwrap();
+        std::fs::write(
+            dir.join("game.cue"),
+            "FILE \"game.bin\" BINARY\n TRACK 01 MODE1/2352\n  INDEX 01 00:00:00\n TRACK 02 AUDIO\n  PREGAP 00:02:00\n  INDEX 01 00:02:00\n",
+        )
+        .unwrap();
+        let disc2 = dir.join("cd2.img");
+        let vp =
+            burno_image::VirtualPlatform::new(&[burno_image::VirtualSpec::parse(&format!("cd-r:{}", disc2.display()))])
+                .unwrap();
+        let mut v = Vec::new();
+        let c = Cmd::Burn {
+            drive: "0".into(),
+            paths: vec![dir.join("game.cue")],
+            fs: FsArgs::default(),
+            speed: None,
+            test: false,
+            multisession: false,
+            no_verify: false,
+            no_bufe: false,
+            no_opc: false,
+            incremental: false,
+            dry_run: false,
+        };
+        run(&vp, &c, &mut v).unwrap();
+        let s = String::from_utf8(v).unwrap();
+        assert!(s.contains("Track 01   data   00:02.00") && s.contains("Verify     track 01 OK"), "{s}");
+        drop(vp);
+        let img = std::fs::read(&disc2).unwrap();
+        assert_eq!(img[2048], 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

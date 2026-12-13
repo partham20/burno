@@ -275,7 +275,8 @@ impl<T: ScsiTransport> Drive<T> {
         }
         let tao = opts.incremental || di.status != DiscStatus::Empty;
         let inv = self.read_track_info(TrackAddr::Track(cdb::INVISIBLE_TRACK))?;
-        let nwa = inv.next_writable.ok_or_else(|| MmcError::Invalid("no writable track (disc full or closed)".into()))?;
+        let nwa =
+            inv.next_writable.ok_or_else(|| MmcError::Invalid("no writable track (disc full or closed)".into()))?;
         let first = inv.track.min(99) as u8;
         let (_, mut tracks) = layout.cue_sheet(first)?;
         let cd_text = layout.cd_text.as_ref().is_some_and(|c| !c.is_empty());

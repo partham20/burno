@@ -1,0 +1,12 @@
+[package]
+name = "burno-audio"
+description = "Audio decoding (WAV, FLAC, MP3, Ogg Vorbis) to CD-DA and CUE/BIN parsing for BurnO"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+burno-core.workspace = true
+log.workspace = true
+symphonia = { version = "0.5", default-features = false, features = ["flac", "mp3", "vorbis", "ogg", "wav", "pcm"] }
