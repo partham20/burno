@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 burno-core.workspace = true
+burno-image.workspace = true
 log.workspace = true
 flacenc = { version = "0.4", default-features = false }
 ureq = { version = "2", optional = true }

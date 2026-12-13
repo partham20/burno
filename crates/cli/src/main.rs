@@ -157,12 +157,12 @@ enum Cmd {
         #[arg(long)]
         speed: Option<f64>,
     },
-    /// Dump a CD's first session to BIN/CUE (raw 2352-byte sectors), optionally with a .sub file
+    /// Dump a CD's first session (raw 2352-byte sectors) as BIN/CUE, CloneCD, MDS/MDF, NRG or ISO
     Dump {
         drive: String,
-        /// Output .cue (the .bin and .sub go next to it)
-        cue: std::path::PathBuf,
-        /// Also save raw P-W sub-channel (96 bytes per sector, CloneCD layout)
+        /// Output image: .cue (+ .bin/.sub), .ccd (+ .img/.sub), .mds (+ .mdf), .nrg or .iso
+        image: std::path::PathBuf,
+        /// Also save raw P-W sub-channel
         #[arg(long)]
         sub: bool,
         #[arg(long, default_value_t = 3)]
@@ -170,6 +170,15 @@ enum Cmd {
         /// Zero-fill unreadable sectors instead of stopping
         #[arg(long)]
         skip_errors: bool,
+    },
+    /// Convert a CD image between BIN/CUE, CloneCD (.ccd), MDS/MDF, NRG and ISO
+    Convert {
+        input: std::path::PathBuf,
+        /// Output; the format follows the extension
+        output: std::path::PathBuf,
+        /// Leave sub-channel data out
+        #[arg(long)]
+        no_sub: bool,
     },
     /// Copy a disc to a blank one (same drive or another) through a temporary image
     Copy {
@@ -323,9 +332,10 @@ where
             };
             rip::rip(open(p, &resolve(p, drive)?)?, dir, a, out)
         }
-        Cmd::Dump { drive, cue, sub, retries, skip_errors } => {
-            rip::dump(open(p, &resolve(p, drive)?)?, cue, *sub, *retries, *skip_errors, out)
+        Cmd::Dump { drive, image, sub, retries, skip_errors } => {
+            rip::dump(open(p, &resolve(p, drive)?)?, image, *sub, *retries, *skip_errors, out)
         }
+        Cmd::Convert { input, output, no_sub } => rip::convert(input, output, !no_sub, out),
         Cmd::Copy { from, to, cd, keep_image } => rip::copy(p, from, to, cd, keep_image.as_deref(), out),
         Cmd::Verify { drive, image } => ops::verify(open(p, &resolve(p, drive)?)?, image, out),
         Cmd::Hash { target } => {
@@ -932,7 +942,7 @@ mod tests {
         // BIN/CUE dump with sub-channel
         let cue = dir.join("dump.cue");
         let s =
-            go(Cmd::Dump { drive: "0".into(), cue: cue.clone(), sub: true, retries: 1, skip_errors: false }).unwrap();
+            go(Cmd::Dump { drive: "0".into(), image: cue.clone(), sub: true, retries: 1, skip_errors: false }).unwrap();
         assert!(s.contains("Dumped     825 sectors (2 tracks)"), "{s}");
         let text = std::fs::read_to_string(&cue).unwrap();
         for want in
@@ -948,6 +958,94 @@ mod tests {
         go(rip_cmd("1", &r2, "wav")).unwrap();
         assert!(decoded(r2.join("01 - one.wav")).0 == pa, "copied track 1 differs");
         assert!(decoded(r2.join("02 - two.wav")).0 == pb, "copied track 2 differs");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn image_formats_dump_convert_burn() {
+        let dir = std::env::temp_dir().join(format!("burno-cli-m10-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (pa, pb): (Vec<u8>, Vec<u8>) = (
+            (0..44_100 * 4 * 4).map(|i| (i * 5 % 251) as u8).collect(),
+            (0..44_100 * 3 * 4).map(|i| (i * 11 % 241) as u8).collect(),
+        );
+        let wav = |name: &str, data: &[u8]| {
+            let mut v = burno_audio::decode::wav_header(data.len() as u32).to_vec();
+            v.extend_from_slice(data);
+            let p = dir.join(name);
+            std::fs::write(&p, v).unwrap();
+            p
+        };
+        let (a, b) = (wav("a.wav", &pa), wav("b.wav", &pb));
+        let specs: Vec<_> = (0..3)
+            .map(|n| burno_image::VirtualSpec::parse(&format!("cd-r:{}", dir.join(format!("d{n}.img")).display())))
+            .collect();
+        let vp = burno_image::VirtualPlatform::new(&specs).unwrap();
+        let go = |c: Cmd| {
+            let mut v = Vec::new();
+            run(&vp, &c, &mut v).map(|_| String::from_utf8(v).unwrap())
+        };
+        go(Cmd::Audio {
+            drive: "0".into(),
+            files: vec![a, b],
+            cd: CdArgs::default(),
+            gap: 2.0,
+            cd_text: true,
+            title: Some("Formats".into()),
+            performer: None,
+            mcn: None,
+        })
+        .unwrap();
+        for ext in ["ccd", "mds", "nrg"] {
+            let p = dir.join(format!("disc.{ext}"));
+            let s = go(Cmd::Dump { drive: "0".into(), image: p, sub: true, retries: 1, skip_errors: false }).unwrap();
+            assert!(s.contains("(2 tracks) as"), "{s}");
+        }
+        let s = go(Cmd::Convert { input: dir.join("disc.nrg"), output: dir.join("conv.cue"), no_sub: false }).unwrap();
+        assert!(s.contains("Converted") && s.contains("2 tracks"), "{s}");
+        let s = go(Cmd::Convert { input: dir.join("conv.cue"), output: dir.join("conv.mds"), no_sub: false }).unwrap();
+        assert!(s.contains("to MDS"), "{s}");
+        assert!(go(Cmd::Convert { input: dir.join("conv.cue"), output: dir.join("x.zip"), no_sub: false }).is_err());
+        let burn = |drive: &str, img: &std::path::Path| Cmd::Burn {
+            drive: drive.into(),
+            paths: vec![img.to_path_buf()],
+            fs: FsArgs::default(),
+            speed: None,
+            test: false,
+            multisession: false,
+            no_verify: false,
+            no_bufe: false,
+            no_opc: false,
+            incremental: false,
+            dry_run: false,
+        };
+        for (drive, img) in [("1", dir.join("conv.mds")), ("2", dir.join("disc.ccd"))] {
+            let s = go(burn(drive, &img)).unwrap();
+            assert!(s.contains("Burned     2 tracks"), "{s}");
+            let out = dir.join(format!("rip{drive}"));
+            go(Cmd::Rip {
+                drive: drive.into(),
+                dir: out.clone(),
+                format: "wav".into(),
+                offset: "0".into(),
+                tracks: vec![],
+                no_c2: false,
+                retries: 1,
+                no_accuraterip: true,
+                speed: None,
+            })
+            .unwrap();
+            let read = |n: &str| {
+                let f = burno_audio::decode::open(&out.join(n)).unwrap();
+                let mut v = Vec::new();
+                std::io::Read::read_to_end(&mut f.source.open().unwrap(), &mut v).unwrap();
+                v
+            };
+            // MDS has no CD-Text, so that copy's tracks have no titles
+            let (n1, n2) = if drive == "1" { ("Track 01.wav", "Track 02.wav") } else { ("01 - a.wav", "02 - b.wav") };
+            assert!(read(n1) == pa, "drive {drive} track 1 differs");
+            assert!(read(n2) == pb, "drive {drive} track 2 differs");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

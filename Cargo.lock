@@ -126,6 +126,7 @@ name = "burno-audio"
 version = "0.0.1"
 dependencies = [
  "burno-core",
+ "burno-image",
  "flacenc",
  "log",
  "symphonia",

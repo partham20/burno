@@ -288,6 +288,11 @@ pub fn burn<T: ScsiTransport + 'static>(
     if paths.len() == 1 && paths[0].extension().is_some_and(|e| e.eq_ignore_ascii_case("cue")) {
         return burn_cue(d, &paths[0], o, dry_run, out);
     }
+    if paths.len() == 1
+        && paths[0].extension().is_some_and(|e| ["ccd", "mds", "nrg"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+    {
+        return burn_image(d, &paths[0], o, dry_run, out);
+    }
     let files = !(paths.len() == 1 && is_image(&paths[0]));
     if files && fs.udf.is_some() && !o.finalize {
         return Err(
@@ -439,6 +444,25 @@ pub fn burn_cue<T: ScsiTransport + 'static>(
     let dir = cue.parent().unwrap_or(Path::new("."));
     let layout = c.layout(dir)?;
     burn_layout(d, layout, o, dry_run, out)
+}
+
+/// Burn a CloneCD, MDS or NRG image (first session, SAO/TAO like a cue).
+pub fn burn_image<T: ScsiTransport + 'static>(
+    d: Drive<T>,
+    p: &Path,
+    o: burno_core::burn::BurnOptions,
+    dry_run: bool,
+    out: &mut dyn Write,
+) -> Res {
+    let img = std::sync::Arc::new(burno_image::cd::DiscImage::open(p)?);
+    for w in &img.warnings {
+        eprintln!("warning: {w}");
+    }
+    img.check()?;
+    if img.has_sub() {
+        eprintln!("warning: the image's sub-channel data is not written (RAW write mode is not supported yet)");
+    }
+    burn_layout(d, img.layout()?, o, dry_run, out)
 }
 
 fn burn_layout<T: ScsiTransport + 'static>(

@@ -134,3 +134,15 @@ medium (type + MID if known), Windows version, admin or not, and attach the `--t
 | 7 | `burno copy E: F:` audio CD → CD-R | copy rips AR-accurate (same pressing CRCs) | ☐ |
 | 8 | `burno copy E: E:` (one drive) | ejects, asks for blank, burns | ☐ |
 | 9 | `burno audio E: … --verify-offset N` | "Verify track NN OK" for all tracks | ☐ |
+
+## M10 — NRG, MDS, CCD, convert
+| # | Test | Expected | Result |
+|---|---|---|---|
+| 1 | `burno burn E: x.nrg` with an NRG made by Nero (audio CD, DAO) | tracks, pregaps and CD-Text same as Nero's own burn | ☐ |
+| 2 | `burno burn E: x.nrg` with a Nero TAO data image | disc mounts, files identical | ☐ |
+| 3 | `burno burn E: x.mds` from Alcohol 120% (data CD) | disc identical to the source (`burno verify`) | ☐ |
+| 4 | `burno burn E: x.ccd` from CloneCD (audio + data) | tracks and gaps match the source disc | ☐ |
+| 5 | `burno dump E: d.nrg`, open in Nero / DAEMON Tools | mounts; audio plays; layout as source | ☐ |
+| 6 | `burno dump E: d.mds --sub`, open in Alcohol / DAEMON Tools | mounts; data readable | ☐ |
+| 7 | `burno dump E: d.ccd --sub`, open in CloneCD | opens; burning it in CloneCD works | ☐ |
+| 8 | `burno convert x.nrg y.cue` then `burno burn E: y.cue` | same disc as burning x.nrg | ☐ |

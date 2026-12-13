@@ -225,66 +225,83 @@ pub fn rip<T: ScsiTransport + 'static>(mut d: Drive<T>, dir: &Path, a: RipArgs, 
 /// BIN/CUE (+ CloneCD-style .sub) of the first session.
 pub fn dump<T: ScsiTransport + 'static>(
     mut d: Drive<T>,
-    cue: &Path,
+    image: &Path,
     sub: bool,
     retries: u8,
     skip_errors: bool,
     out: &mut dyn Write,
 ) -> Res {
+    use burno_image::cd::{Format as ImgFormat, ImageWriter};
+    let fmt = ImgFormat::from_path(image).ok_or("output must end in .cue, .ccd, .mds, .nrg or .iso")?;
     let disc = d.cd_disc(&Ctx::default())?;
     if disc.tracks.is_empty() {
         return Err("no tracks on this disc".into());
     }
     let s0 = disc.tracks[0].session;
     if disc.tracks.iter().any(|t| t.session != s0) {
-        eprintln!("warning: only session {s0} goes into a BIN/CUE; later sessions are left out");
+        eprintln!("warning: only session {s0} goes into the image; later sessions are left out");
+    }
+    if sub && !fmt.sub() {
+        eprintln!("warning: {} cannot hold sub-channel data; --sub ignored", fmt.name());
     }
     let end = disc.first_session_end();
-    let bin = cue.with_extension("bin");
-    let subp = cue.with_extension("sub");
-    let bin_name = bin.file_name().unwrap().to_string_lossy().into_owned();
     let ox = one_x(&mut d);
-    let (b2, s2) = (bin.clone(), subp.clone());
+    let w = ImageWriter::create(image, fmt, &disc, sub)?;
+    let (disc2, read_sub) = (disc.clone(), sub && fmt.sub());
     let job = Job::spawn(move |ctx| {
-        let mut wb = BufWriter::with_capacity(1 << 20, File::create(&b2)?);
-        let mut ws = if sub { Some(BufWriter::new(File::create(&s2)?)) } else { None };
-        let st = d.dump_raw(0, end, sub, retries, skip_errors, ctx, |_, m, s| {
-            wb.write_all(m)?;
-            if let (Some(w), Some(s)) = (ws.as_mut(), s) {
-                w.write_all(s)?;
+        let mut w = w;
+        let r = d.dump_raw(0, end, read_sub, retries, skip_errors, ctx, |_, m, s| Ok(w.write(m, s)?));
+        match r {
+            Ok(st) => Ok((st, w.finish(&disc2)?)),
+            Err(e) => {
+                w.discard();
+                Err(e)
             }
-            Ok(())
-        })?;
-        wb.flush()?;
-        if let Some(mut w) = ws {
-            w.flush()?;
         }
-        Ok(st)
     });
-    let st = match run_job(job, ox) {
+    let (st, files) = match run_job(job, ox) {
         Ok(s) => s,
-        Err(e) => {
-            let _ = std::fs::remove_file(&bin);
-            let _ = std::fs::remove_file(&subp);
-            return Err(format!("{e} (partial dump removed)").into());
-        }
+        Err(e) => return Err(format!("{e} (partial image removed)").into()),
     };
-    std::fs::write(cue, burno_audio::cuefile::write_cue(&disc, &bin_name))?;
     writeln!(
         out,
-        "Dumped     {} sectors ({} tracks) to {}",
+        "Dumped     {} sectors ({} tracks) as {}",
         st.blocks,
         disc.tracks.iter().filter(|t| t.session == s0).count(),
-        bin.display()
+        fmt.name()
     )?;
-    if sub {
-        writeln!(out, "Subchannel {}", subp.display())?;
+    for f in files {
+        writeln!(out, "           {}", f.display())?;
     }
     if !st.bad.is_empty() {
         writeln!(out, "Bad blocks {} zero-filled: {:?}", st.bad.len(), &st.bad[..st.bad.len().min(20)])?;
     }
-    writeln!(out, "CUE        {}", cue.display())?;
     Ok(())
+}
+
+/// `burno convert`: any CD image (cue, ccd, mds, nrg, iso) to another format.
+pub fn convert(input: &Path, output: &Path, sub: bool, out: &mut dyn Write) -> Res {
+    use burno_image::cd::{self, Format as ImgFormat};
+    let fmt = ImgFormat::from_path(output).ok_or("output must end in .cue, .ccd, .mds, .nrg or .iso")?;
+    let img = std::sync::Arc::new(open_image(input)?);
+    for w in &img.warnings {
+        eprintln!("warning: {w}");
+    }
+    if sub && !img.has_sub() {
+        eprintln!("warning: the source image has no sub-channel data");
+    }
+    let files = cd::convert(&img, output, fmt, sub, |_, _| {})?;
+    writeln!(out, "Converted  {} sectors ({} tracks) to {}", img.end(), img.disc.tracks.len(), fmt.name())?;
+    for f in files {
+        writeln!(out, "           {}", f.display())?;
+    }
+    Ok(())
+}
+
+/// Open a CD image of any supported type (CUE sheets through `burno-audio`).
+pub fn open_image(p: &Path) -> Result<burno_image::cd::DiscImage, Box<dyn std::error::Error>> {
+    let cue = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cue"));
+    Ok(if cue { burno_audio::CueFile::load(p)?.disc_image(p)? } else { burno_image::cd::DiscImage::open(p)? })
 }
 
 /// Disc-to-disc copy through a temporary image: BIN/CUE for CDs with audio or several tracks,
