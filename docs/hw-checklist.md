@@ -48,3 +48,19 @@ medium (type + MID if known), Windows version, admin or not, and attach the `--t
 | 8 | `burno verify E: dvd.iso` after #1 | OK | ☐ |
 | 9 | Ctrl-C during read | stops within a second, partial file removed | ☐ |
 | 10 | throughput: 4.7 GB DVD | time comparable to other tools | ☐ |
+
+## M3 — burn DVD/BD
+| # | Test | Expected | Result |
+|---|---|---|---|
+| 1 | `burno burn E: x.iso --dry-run` blank DVD+R | plan shows DvdPlus, LBA 0, free ≈ 2295104 | ☐ |
+| 2 | burn 1 GB ISO to DVD+R | finishes, verify OK, disc mounts in Windows, SHA-256 = `burno hash x.iso` | ☐ |
+| 3 | DVD-R blank (DAO) | `--trace` shows `55` p05 WT=2, `53` RESERVE, no `5B`; disc finalized | ☐ |
+| 4 | DVD-RW `--test` | completes, disc still blank in `burno media` | ☐ |
+| 5 | DVD+R `--multisession`, then second burn | second session at NWA after first; both readable (`burno media`) | ☐ |
+| 6 | BD-R 25 GB | verify OK; close time noted | ☐ |
+| 7 | DVD+RW / BD-RE overwrite | verify OK; DVD+RW readable in another drive (background format stopped) | ☐ |
+| 8 | DVD+R DL ~6 GB | crosses the layer break, verify OK (layer break chosen by drive) | ☐ |
+| 9 | Ctrl-C mid-burn | stops within seconds, no CLOSE issued, drive usable afterwards | ☐ |
+| 10 | Explorer window open on the drive during burn | exclusive-lock warning or lock taken; burn still OK | ☐ |
+| 11 | `--speed 4` | `B6` accepted, slower write | ☐ |
+| 12 | buffer line | `drv %` values plausible (not stuck at 0/100) | ☐ |

@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod buf;
+pub mod burn;
 pub mod bytes;
 pub mod cdb;
 pub mod config;

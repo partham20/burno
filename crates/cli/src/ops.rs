@@ -169,3 +169,40 @@ pub fn hash_file(path: &Path, out: &mut dyn Write) -> Res {
     writeln!(out, "Bytes      {len}")?;
     print_digests(&dg, out)
 }
+
+pub fn burn<T: ScsiTransport + 'static>(
+    mut d: Drive<T>,
+    image: &Path,
+    o: burno_core::burn::BurnOptions,
+    dry_run: bool,
+    out: &mut dyn Write,
+) -> Res {
+    let src = burno_image::Iso::open(image)?;
+    let plan = d.plan_burn(src.len, &o)?;
+    writeln!(
+        out,
+        "Plan       {:?}: {} blocks ({} written) at LBA {}, {} free on {}",
+        plan.flow,
+        plan.blocks,
+        plan.write_blocks,
+        plan.start,
+        plan.free,
+        crate::medium(plan.profile)
+    )?;
+    if let Some(l) = &src.label {
+        writeln!(out, "Label      {l}")?;
+    }
+    if dry_run {
+        return Ok(());
+    }
+    let ox = one_x(&mut d);
+    let job = Job::spawn(move |ctx| d.burn(&src, &o, ctx));
+    let r = run_job(job, ox)?;
+    let what = if r.test { "Simulated" } else { "Burned" };
+    writeln!(out, "{what:<10} {} blocks in {:.1}s", r.plan.blocks, r.elapsed.as_secs_f64())?;
+    if let Some(dg) = &r.verified {
+        writeln!(out, "Verify     OK")?;
+        print_digests(dg, out)?;
+    }
+    Ok(())
+}
