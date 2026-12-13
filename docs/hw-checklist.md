@@ -220,3 +220,13 @@ medium (type + MID if known), Windows version, admin or not, and attach the `--t
 | 6 | Audio CD (SAO + CD-Text) and a rip with C2 | as on Windows; note any EPERM opcode | ☐ |
 | 7 | Desktop app on Linux (WebKitGTK), native drives | drives listed, burn runs with progress | ☐ |
 | 8 | Note `/sys/class/block/srN/queue/max_sectors_kb` and burn speed | no transfer-length errors at full speed | ☐ |
+
+## M17 — macOS (IOKit)
+| # | Test | Expected | Result |
+|---|---|---|---|
+| 1 | `burno drives` with a USB DVD/BD writer (Apple SuperDrive too) | listed as cd0 with vendor/model and disc | ☐ |
+| 2 | `burno info cd0` with a mounted pressed CD | clear "unmount first" message with the diskutil command; after unmount, full report | ☐ |
+| 3 | Burn an ISO to a blank DVD+R with verify | burn and verify OK; disc mounts in Finder afterwards | ☐ |
+| 4 | Audio CD SAO + CD-Text, then rip it with C2 | plays in a CD player; rip matches AccurateRip | ☐ |
+| 5 | Run while Music.app or Finder burn is using the drive | "in use by another app" | ☐ |
+| 6 | Unplug the USB drive during a read | transport error, no hang, app still responsive | ☐ |

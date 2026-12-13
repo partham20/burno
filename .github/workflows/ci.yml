@@ -34,3 +34,12 @@ jobs:
             target/release/burno.exe
             target/release/burno-gui.exe
           retention-days: 7
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      # Compiles the IOKit C glue against Apple's headers; no optical drive on the runner.
+      - run: cargo clippy -p burno-platform-mac -p burno-cli --all-targets -- -D warnings
+      - run: cargo test -p burno-platform-mac -p burno-cli
