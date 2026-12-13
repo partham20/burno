@@ -1,0 +1,11 @@
+[package]
+name = "burno-core"
+description = "BurnO engine: SCSI/MMC transport trait, commands, parsers, error model, mock drive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+log.workspace = true

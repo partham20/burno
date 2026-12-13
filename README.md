@@ -1,2 +1,18 @@
-# burno
-Open-source CD/DVD/BD burning app
+# BurnO
+
+Open-source CD/DVD/BD burning suite. Windows first, Linux and macOS later. GPLv3.
+
+The engine talks to the drive directly with SCSI/MMC (Windows SPTI) — no cdrecord, IMAPI or other burn tools.
+
+Status: **M0** (drive discovery). See [PLAN.md](PLAN.md) for the roadmap and
+[docs/hw-checklist.md](docs/hw-checklist.md) for what has been verified on real hardware (nothing yet).
+
+```
+cargo build --release -p burno-cli
+burno drives
+burno info E:
+burno --trace info E: 2> trace.log
+burno --mock drives          # synthetic drives, any OS
+```
+
+Layout: `crates/core` (engine, no OS code) · `crates/platform-win` (SPTI) · `crates/cli` (`burno`).

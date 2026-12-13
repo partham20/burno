@@ -1,0 +1,21 @@
+[package]
+name = "burno-cli"
+description = "BurnO command-line interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "burno"
+path = "src/main.rs"
+
+[dependencies]
+burno-core.workspace = true
+log.workspace = true
+clap = { version = "4", features = ["derive"] }
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+
+[target.'cfg(windows)'.dependencies]
+burno-platform-win.workspace = true
