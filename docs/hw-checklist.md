@@ -170,3 +170,14 @@ medium (type + MID if known), Windows version, admin or not, and attach the `--t
 | 5 | `burno burn E: Film --video bd` on BD-R | plays in a BD player / VLC; Windows Explorer shows BDMV, CERTIFICATE | ☐ |
 | 6 | `burno burn E: data --udf 2.50` on BD-R and BD-RE | Windows, macOS and Linux mount it (UDF 2.50) | ☐ |
 | 7 | same with `--udf 2.60` | mounts on Windows 10/11 and Linux | ☐ |
+
+## M13 — Quality scan
+| # | Test | Expected | Result |
+|---|---|---|---|
+| 1 | `burno scan E: --csv a.csv` on a clean pressed audio CD | C2 0, Unreadable 0, Result GOOD; CSV has one row per second of the disc | ☐ |
+| 2 | same on a scratched CD; compare with Opti Drive Control / QPxTool C2 graph on the same drive | C2 counts in the same places (absolute numbers may differ: ODC uses vendor commands) | ☐ |
+| 3 | drive that does not report C2 (check with `burno info` / EAC) | "C2 not read", scan completes | ☐ |
+| 4 | `burno scan E:` on a burned DVD±R and BD-R | Unreadable 0 on a good burn; speed curve rises CAV-style (avg/min/max plausible) | ☐ |
+| 5 | DVD with a known bad area | unreadable LBAs listed; `burno read --skip-errors` zero-fills the same LBAs | ☐ |
+| 6 | `--speed 8` on CD and DVD | max speed in the result about 8x; drive back to max afterwards | ☐ |
+| 7 | Ctrl+C during a scan | stops within a second; drive usable | ☐ |

@@ -4,7 +4,7 @@ Open-source CD/DVD/BD burning suite. Windows first, Linux and macOS later. GPLv3
 
 The engine talks to the drive directly with SCSI/MMC (Windows SPTI) — no cdrecord, IMAPI or other burn tools.
 
-Status: **M12** (DVD-Video and BD-Video discs, UDF 2.50/2.60) on top of M11 (DVD+R DL layer break, CD overburn, M-DISC, parallel burns on several drives), M10 (NRG, MDS/MDF and CloneCD images: burn, dump, convert), M9 (audio ripping to FLAC/WAV with C2 re-reads and AccurateRip, BIN/CUE dump with sub-channel, disc copy), M8 (audio CDs, CD-Text, BIN/CUE, mixed mode, CD-Extra) and M0–M7 (burn images, files and folders as ISO 9660 + Joliet + UDF, El Torito, multisession, erase, format).
+Status: **M13** (quality scan: C2 errors, unreadable sectors, read speed curve) on top of M12 (DVD-Video and BD-Video discs, UDF 2.50/2.60), M11 (DVD+R DL layer break, CD overburn, M-DISC, parallel burns on several drives), M10 (NRG, MDS/MDF and CloneCD images: burn, dump, convert), M9 (audio ripping to FLAC/WAV with C2 re-reads and AccurateRip, BIN/CUE dump with sub-channel, disc copy), M8 (audio CDs, CD-Text, BIN/CUE, mixed mode, CD-Extra) and M0–M7 (burn images, files and folders as ISO 9660 + Joliet + UDF, El Torito, multisession, erase, format).
 [docs/hw-checklist.md](docs/hw-checklist.md) for what has been verified on real hardware (nothing yet).
 
 ```
@@ -25,6 +25,7 @@ burno burn E:,F: disc.iso            # same image on two drives at once
 burno burn E: big.iso --layer-break 2000000   # DVD+R DL (default: automatic)
 burno burn E: Movie --video dvd      # DVD-Video from VIDEO_TS (DL break on a cell boundary)
 burno burn E: Film --video bd        # BD-Video from BDMV (UDF 2.50)
+burno scan E: --csv scan.csv         # quality scan: C2 (CD), unreadable sectors, speed curve
 burno burn E: data --udf 2.50        # UDF 2.50 (or 2.60) for BD data discs
 burno copy E: F:                     # disc to disc (one drive: E: E:)
 burno burn E: game.cue               # BIN/CUE, any track mix

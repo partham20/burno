@@ -68,6 +68,19 @@ enum Cmd {
     },
     /// Compare the disc with an image, sector by sector
     Verify { drive: String, image: std::path::PathBuf },
+    /// Quality scan: read the whole disc once; C2 errors (CD), unreadable sectors and read speed
+    Scan {
+        drive: String,
+        /// Write per-sample results as CSV
+        #[arg(long)]
+        csv: Option<std::path::PathBuf>,
+        /// Read speed in x (default: maximum)
+        #[arg(long)]
+        speed: Option<f64>,
+        /// CD: don't ask for C2 error pointers
+        #[arg(long)]
+        no_c2: bool,
+    },
     /// MD5 and SHA-256 of a disc's data area or of an image file
     Hash {
         /// Drive, or path to an image file
@@ -351,6 +364,10 @@ where
         Cmd::Convert { input, output, no_sub } => rip::convert(input, output, !no_sub, out),
         Cmd::Copy { from, to, cd, keep_image } => rip::copy(p, from, to, cd, keep_image.as_deref(), out),
         Cmd::Verify { drive, image } => ops::verify(open(p, &resolve(p, drive)?)?, image, out),
+        Cmd::Scan { drive, csv, speed, no_c2 } => {
+            let o = burno_core::scan::ScanOptions { speed_x: *speed, no_c2: *no_c2 };
+            ops::scan(open(p, &resolve(p, drive)?)?, o, csv.as_deref(), out)
+        }
         Cmd::Hash { target } => {
             let path = std::path::Path::new(target);
             if path.is_file() {
@@ -632,6 +649,23 @@ mod tests {
         assert_eq!(sha(&h1), sha(&h2));
         assert!(s.contains(&sha(&h1)));
         go(Cmd::Speed { drive: "0".into(), speed: "max".into() });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn scan_cd_and_csv() {
+        let dir = std::env::temp_dir().join(format!("burno-cli-m13-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv = dir.join("scan.csv");
+        let s = run_str(Cmd::Scan { drive: "2".into(), csv: Some(csv.clone()), speed: Some(8.0), no_c2: false });
+        assert!(s.contains("Scan       CD-ROM, LBA 0 to 30000"), "{s}");
+        assert!(s.contains("C2         0 bytes in 0 sectors (max 0 sectors/s)"), "{s}");
+        assert!(s.contains("Unreadable 0 sectors"), "{s}");
+        assert!(s.contains("Result     GOOD"), "{s}");
+        let c = std::fs::read_to_string(&csv).unwrap();
+        assert_eq!(c.lines().count(), 401);
+        let s = run_str(Cmd::Scan { drive: "2".into(), csv: None, speed: None, no_c2: true });
+        assert!(s.contains("C2         not read"), "{s}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
