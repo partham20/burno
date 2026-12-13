@@ -12,6 +12,44 @@ use std::time::Duration;
 
 static CURRENT: OnceLock<Mutex<Option<Cancel>>> = OnceLock::new();
 
+/// Receives job progress instead of the stderr progress line (the GUI sets one per operation).
+pub trait Observer: Send + Sync {
+    /// `drive` is set for parallel burns on several drives; `one_x` converts `Event::Speed` to x.
+    fn event(&self, drive: Option<&str>, e: &Event, one_x: f64);
+    /// Polled about ten times a second; `true` cancels the running job.
+    fn cancelled(&self) -> bool;
+}
+
+thread_local! {
+    static OBSERVER: std::cell::RefCell<Option<std::sync::Arc<dyn Observer>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f` on this thread with `o` receiving the progress of every job it starts.
+pub fn with_observer<R>(o: std::sync::Arc<dyn Observer>, f: impl FnOnce() -> R) -> R {
+    let prev = OBSERVER.with(|c| c.replace(Some(o)));
+    let r = f();
+    OBSERVER.with(|c| *c.borrow_mut() = prev);
+    r
+}
+
+fn observer() -> Option<std::sync::Arc<dyn Observer>> {
+    OBSERVER.with(|c| c.borrow().clone())
+}
+
+fn observe<T: Send + 'static>(job: Job<T>, one_x: f64, o: &dyn Observer) -> Result<T, MmcError> {
+    loop {
+        match job.events.recv_timeout(Duration::from_millis(100)) {
+            Ok(e) => o.event(None, &e, one_x),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        if o.cancelled() {
+            job.cancel.cancel();
+        }
+    }
+    job.join()
+}
+
 pub fn install_ctrlc() {
     let _ = CURRENT.set(Mutex::new(None));
     let _ = ctrlc::set_handler(|| {
@@ -40,6 +78,9 @@ fn stage_name(s: Stage) -> &'static str {
 
 /// Run a job, drawing progress on stderr until it ends.
 pub fn run_job<T: Send + 'static>(job: Job<T>, one_x: f64) -> Result<T, MmcError> {
+    if let Some(o) = observer() {
+        return observe(job, one_x, o.as_ref());
+    }
     if let Some(m) = CURRENT.get() {
         *m.lock().unwrap() = Some(job.cancel.clone());
     }
@@ -489,8 +530,10 @@ pub fn burn_many<T: ScsiTransport + 'static>(
     o.layer_break_candidates = inp.cells;
     let src = std::sync::Arc::new(inp.src);
     let mut jobs = Vec::new();
+    let mut ox = 1385.0;
     for (n, mut d) in ds {
         let plan = d.plan_burn(src.len_bytes(), &o).map_err(|e| format!("{n}: {e}"))?;
+        ox = burno_core::perf::one_x_kbps(plan.profile);
         writeln!(
             out,
             "Plan       {n}: {:?}, {} blocks on {}{}",
@@ -515,7 +558,8 @@ pub fn burn_many<T: ScsiTransport + 'static>(
         // Ctrl+C cancels the first; the others are cancelled below once it stops.
         *m.lock().unwrap() = Some(jobs[0].1.cancel.clone());
     }
-    let tty = std::io::stderr().is_terminal();
+    let obs = observer();
+    let tty = obs.is_none() && std::io::stderr().is_terminal();
     let mut state: Vec<(Stage, f64, bool)> = vec![(Stage::Preparing, 0.0, false); jobs.len()];
     let mut live = jobs.len();
     while live > 0 {
@@ -523,7 +567,12 @@ pub fn burn_many<T: ScsiTransport + 'static>(
         let mut line = false;
         for (i, (n, j)) in jobs.iter().enumerate() {
             loop {
-                match j.events.try_recv() {
+                let ev = j.events.try_recv();
+                if let (Some(o), Ok(e)) = (&obs, &ev) {
+                    o.event(Some(n), e, ox);
+                    continue;
+                }
+                match ev {
                     Ok(Event::Stage(s)) => {
                         state[i].0 = s;
                         state[i].1 = 0.0;
@@ -548,6 +597,9 @@ pub fn burn_many<T: ScsiTransport + 'static>(
                     }
                 }
             }
+        }
+        if obs.as_ref().is_some_and(|o| o.cancelled()) {
+            jobs[0].1.cancel.cancel();
         }
         if jobs[0].1.cancel.is_cancelled() {
             for (_, j) in &jobs[1..] {

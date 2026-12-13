@@ -1,2 +1,5 @@
 target/
 *.log
+
+# Tauri build output
+crates/gui/gen/
