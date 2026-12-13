@@ -251,12 +251,12 @@ impl<T: ScsiTransport> Drive<T> {
         }
     }
 
-    fn sync_cache(&mut self, ctx: &Ctx) -> Result<(), MmcError> {
+    pub(crate) fn sync_cache(&mut self, ctx: &Ctx) -> Result<(), MmcError> {
         self.exec(&cdb::sync_cache(true), DataDir::None, SHORT_TIMEOUT)?;
         self.wait_ready(CLOSE_TIMEOUT, ctx)
     }
 
-    fn close_cmd(&mut self, func: u8, number: u16, ctx: &Ctx) -> Result<(), MmcError> {
+    pub(crate) fn close_cmd(&mut self, func: u8, number: u16, ctx: &Ctx) -> Result<(), MmcError> {
         self.exec(&cdb::close_track_session(true, func, number), DataDir::None, SHORT_TIMEOUT)?;
         self.wait_ready(CLOSE_TIMEOUT, ctx)
     }
