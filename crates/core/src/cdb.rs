@@ -16,6 +16,14 @@ pub mod op {
     pub const MODE_SENSE_10: u8 = 0x5A;
     pub const GET_PERFORMANCE: u8 = 0xAC;
     pub const READ_10: u8 = 0x28;
+    pub const WRITE_10: u8 = 0x2A;
+    pub const WRITE_12: u8 = 0xAA;
+    pub const SYNC_CACHE: u8 = 0x35;
+    pub const RESERVE_TRACK: u8 = 0x53;
+    pub const SEND_OPC: u8 = 0x54;
+    pub const MODE_SELECT_10: u8 = 0x55;
+    pub const CLOSE_TRACK_SESSION: u8 = 0x5B;
+    pub const READ_BUFFER_CAPACITY: u8 = 0x5C;
     pub const SET_CD_SPEED: u8 = 0xBB;
     pub const SET_STREAMING: u8 = 0xB6;
     pub const READ_12: u8 = 0xA8;
@@ -186,6 +194,53 @@ pub fn performance_descriptor(restore: bool, exact: bool, end_lba: u32, read_kbp
     d[20..24].copy_from_slice(&write_kbps.to_be_bytes());
     d[24..28].copy_from_slice(&1000u32.to_be_bytes());
     d
+}
+
+pub fn write10(lba: u32, blocks: u16) -> [u8; 10] {
+    let l = lba.to_be_bytes();
+    let n = blocks.to_be_bytes();
+    [op::WRITE_10, 0, l[0], l[1], l[2], l[3], 0, n[0], n[1], 0]
+}
+
+/// SYNCHRONIZE CACHE(10). IMMED returns before the flush completes.
+pub fn sync_cache(immed: bool) -> [u8; 10] {
+    [op::SYNC_CACHE, (immed as u8) << 1, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+/// RESERVE TRACK by size (blocks).
+pub fn reserve_track(blocks: u32) -> [u8; 10] {
+    let b = blocks.to_be_bytes();
+    [op::RESERVE_TRACK, 0, 0, 0, 0, b[0], b[1], b[2], b[3], 0]
+}
+
+/// SEND OPC INFORMATION with DoOPC=1 (drive performs power calibration).
+pub fn send_opc() -> [u8; 10] {
+    [op::SEND_OPC, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+/// MODE SELECT(10), PF=1.
+pub fn mode_select10(len: u16) -> [u8; 10] {
+    let l = len.to_be_bytes();
+    [op::MODE_SELECT_10, 0x10, 0, 0, 0, 0, 0, l[0], l[1], 0]
+}
+
+/// CLOSE TRACK/SESSION function codes.
+pub mod close {
+    pub const TRACK: u8 = 1;
+    pub const SESSION: u8 = 2;
+    /// CD: close session and finalize (03h is "finalize" for DVD-R DL / -RW; CD uses page 05h multisession bits).
+    pub const FINALIZE_MINIMAL: u8 = 5;
+    pub const FINALIZE: u8 = 6;
+}
+
+pub fn close_track_session(immed: bool, func: u8, number: u16) -> [u8; 10] {
+    let n = number.to_be_bytes();
+    [op::CLOSE_TRACK_SESSION, immed as u8, func & 7, 0, n[0], n[1], 0, 0, 0, 0]
+}
+
+/// READ BUFFER CAPACITY (byte form), 12 bytes.
+pub fn read_buffer_capacity() -> [u8; 10] {
+    [op::READ_BUFFER_CAPACITY, 0, 0, 0, 0, 0, 0, 0, 12, 0]
 }
 
 #[cfg(test)]

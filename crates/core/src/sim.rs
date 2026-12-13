@@ -12,7 +12,7 @@ use crate::config::{family, is_rewritable, Family};
 use crate::events::{MediaEvent, MediaEventCode};
 use crate::media::{CapacityKind, DiscInfo, DiscStatus, FormatCapacities, FormatDescriptor, SessionState, TrackInfo};
 use crate::mock::{respond_in, MockSpec};
-use crate::modepage::{self, Capabilities};
+use crate::modepage::{self, Capabilities, WriteParams};
 use crate::perf::{encode_write_speeds, WriteSpeed};
 use crate::sense::{SenseBuf, SenseKey};
 use crate::store::Store;
@@ -482,9 +482,46 @@ pub struct SimDrive {
     /// Last speeds requested by SET CD SPEED / SET STREAMING (kB/s, FFFFh = max).
     pub read_kbps: u32,
     pub write_kbps: u32,
+    /// Write Parameters page 05h as last set by MODE SELECT.
+    pub wparams: WriteParams,
+    /// Bytes sitting in the drive buffer (drained by READ BUFFER CAPACITY polls and SYNC CACHE).
+    pub pending: u32,
+    /// Blocks "written" in test (simulation) mode past the real NWA; nothing reaches the disc.
+    pub test_off: u32,
+    /// TEST UNIT READY polls that still answer 04/07 after an IMMED long operation.
+    pub busy: u8,
+    /// Number of SEND OPC commands accepted.
+    pub opc_count: u32,
     events: VecDeque<MediaEventCode>,
     unit_attention: Option<SenseBuf>,
     injections: VecDeque<SenseBuf>,
+}
+
+/// Session overhead (lead-out + next lead-in) in blocks when a session is closed and the disc stays appendable.
+fn session_overhead(profile: u16, first: bool) -> u32 {
+    match family(profile) {
+        Family::Cd if first => 11_400,
+        Family::Cd => 6_900,
+        _ => 0,
+    }
+}
+
+/// Write unit (ECC block / cluster) the drive pads to.
+pub fn write_unit(profile: u16) -> u32 {
+    match family(profile) {
+        Family::Dvd | Family::HdDvd => 16,
+        Family::Bd => 32,
+        _ => 1,
+    }
+}
+
+fn is_dvd_minus_seq(p: u16) -> bool {
+    matches!(p, 0x11 | 0x14 | 0x15 | 0x16)
+}
+
+/// Media on which the simulated drive allows test (simulation) writes, as most real drives do.
+pub fn test_write_ok(p: u16) -> bool {
+    family(p) == Family::Cd || is_dvd_minus_seq(p)
 }
 
 impl SimDrive {
@@ -525,6 +562,11 @@ impl SimDrive {
             max_xfer: 64 * 1024,
             read_kbps: 0xFFFF,
             write_kbps: 0xFFFF,
+            wparams: WriteParams::new(),
+            pending: 0,
+            test_off: 0,
+            busy: 0,
+            opc_count: 0,
             events: VecDeque::new(),
             unit_attention: None,
             injections: VecDeque::new(),
@@ -560,6 +602,10 @@ impl SimDrive {
             };
         }
         match cdb[0] {
+            op::TEST_UNIT_READY if self.busy > 0 => {
+                self.busy -= 1;
+                sense(SenseKey::NotReady, 0x04, 0x07)
+            }
             op::TEST_UNIT_READY => match self.need_disc() {
                 Ok(_) => ScsiReply::good(0),
                 Err(r) => r,
@@ -747,9 +793,69 @@ impl SimDrive {
                         }
                         c.encode()
                     }
+                    modepage::PAGE_WRITE_PARAMS => {
+                        let mut p = self.wparams.raw.clone();
+                        p[0] |= 0x80;
+                        p
+                    }
                     _ => return illegal(0x24, 0x00),
                 };
                 send(data, &modepage::encode_sense10(&p), alloc16(7))
+            }
+            op::MODE_SELECT_10 => {
+                let DataDir::Out(p) = data else { return illegal(0x24, 0x00) };
+                if cdb[1] & 0x10 == 0 || p.len() < 10 || be16(p, 6) != 0 {
+                    return illegal(0x26, 0x00);
+                }
+                match WriteParams::parse(&p[8..]) {
+                    Ok(w) if p[8] & 0x80 == 0 => {
+                        if let Some(d) = &self.disc {
+                            if is_dvd_minus_seq(d.profile) && !matches!(w.write_type(), 0 | 2) {
+                                return illegal(0x26, 0x02);
+                            }
+                        }
+                        self.wparams = w;
+                        ScsiReply::good(0)
+                    }
+                    _ => illegal(0x26, 0x00),
+                }
+            }
+            op::WRITE_10 | op::WRITE_12 => self.write(cdb, data),
+            op::RESERVE_TRACK => self.reserve(be32(cdb, 5)),
+            op::SYNC_CACHE => {
+                if let Err(r) = self.need_disc() {
+                    return r;
+                }
+                self.sync();
+                if cdb[1] & 2 != 0 {
+                    self.busy = 2;
+                }
+                ScsiReply::good(0)
+            }
+            op::CLOSE_TRACK_SESSION => {
+                let r = self.close(cdb[2] & 7, be16(cdb, 4));
+                if r.status == status::GOOD && cdb[1] & 1 != 0 {
+                    self.busy = 3;
+                }
+                r
+            }
+            op::SEND_OPC => {
+                let d = disc!();
+                if d.finalized || !(d.random || d.open_track().is_some()) {
+                    return illegal(0x2C, 0x00);
+                }
+                self.opc_count += 1;
+                ScsiReply::good(0)
+            }
+            op::READ_BUFFER_CAPACITY => {
+                let len = self.caps.buffer_kb as u32 * 1024;
+                let fill = self.pending.min(len);
+                let mut r = vec![0u8; 12];
+                put16(&mut r, 0, 10);
+                put32(&mut r, 4, len);
+                put32(&mut r, 8, len - fill);
+                self.pending /= 2;
+                send(data, &r, alloc16(7))
             }
             op::READ_10 | op::READ_12 => {
                 if let Err(r) = self.need_disc() {
@@ -807,6 +913,218 @@ impl SimDrive {
             }
             _ => illegal(0x20, 0x00),
         }
+    }
+}
+
+impl SimDrive {
+    fn write(&mut self, cdb: &[u8], data: DataDir<'_>) -> ScsiReply {
+        if let Err(r) = self.need_disc() {
+            return r;
+        }
+        let lba = be32(cdb, 2);
+        let n = if cdb[0] == op::WRITE_10 { be16(cdb, 7) as u32 } else { be32(cdb, 6) };
+        let DataDir::Out(b) = data else { return illegal(0x24, 0x00) };
+        if b.len() != n as usize * DATA_BLOCK {
+            return illegal(0x24, 0x00);
+        }
+        let test = self.wparams.test_write();
+        let buf_len = self.caps.buffer_kb as u32 * 1024;
+        let d = self.disc.as_mut().unwrap();
+        if matches!(d.profile, 0x08 | 0x10 | 0x40) {
+            return sense(SenseKey::DataProtect, 0x27, 0x00);
+        }
+        if test && !test_write_ok(d.profile) {
+            return illegal(0x30, 0x05);
+        }
+        if d.random {
+            if d.unformatted {
+                return sense(SenseKey::MediumError, 0x31, 0x00);
+            }
+            if lba.checked_add(n).is_none_or(|e| e > d.capacity) {
+                return illegal(0x21, 0x00);
+            }
+        } else {
+            if d.finalized {
+                return illegal(0x21, 0x02);
+            }
+            let off = if test { self.test_off } else { 0 };
+            let Some(t) = d.tracks.iter_mut().find(|t| !t.closed && lba == t.nwa() + off) else {
+                return illegal(0x21, 0x02);
+            };
+            if t.recorded + off + n > t.size {
+                return illegal(0x21, 0x00);
+            }
+            if is_dvd_minus_seq(d.profile) {
+                match self.wparams.write_type() {
+                    2 if !t.reserved => return illegal(0x2C, 0x00),
+                    0 | 2 => {}
+                    _ => return illegal(0x2C, 0x00),
+                }
+            }
+            if test {
+                self.test_off += n;
+            } else {
+                t.recorded += n;
+            }
+        }
+        if !test {
+            let mut s = d.data.lock();
+            for i in 0..n as usize {
+                if s.write(lba + i as u32, &b[i * DATA_BLOCK..(i + 1) * DATA_BLOCK]).is_err() {
+                    return sense(SenseKey::MediumError, 0x0C, 0x00);
+                }
+            }
+        }
+        self.pending = (self.pending + b.len() as u32).min(buf_len);
+        ScsiReply::good(b.len())
+    }
+
+    fn reserve(&mut self, size: u32) -> ScsiReply {
+        if let Err(r) = self.need_disc() {
+            return r;
+        }
+        let d = self.disc.as_mut().unwrap();
+        let unit = write_unit(d.profile);
+        let size = size.div_ceil(unit) * unit;
+        if d.random || d.finalized || size == 0 {
+            return illegal(0x2C, 0x00);
+        }
+        let Some(t) = d.tracks.last_mut().filter(|t| !t.closed && !t.reserved && t.recorded == 0) else {
+            return illegal(0x2C, 0x00);
+        };
+        if size > t.size {
+            return illegal(0x24, 0x00);
+        }
+        let rest = t.size - size;
+        t.size = size;
+        t.reserved = true;
+        let next = SimTrack { number: t.number + 1, start: t.start + size, size: rest, reserved: false, ..t.clone() };
+        if rest > 0 {
+            d.tracks.push(next);
+        }
+        ScsiReply::good(0)
+    }
+
+    fn sync(&mut self) {
+        self.pending = 0;
+        let test = self.wparams.test_write();
+        self.test_off = 0;
+        let dao = self.wparams.write_type() == 2;
+        let finalize = self.wparams.multisession() == 0;
+        let Some(d) = self.disc.as_mut() else { return };
+        let _ = d.data.lock().flush();
+        // DVD-R DAO: the drive closes the reserved track and the session (finalizing per MultiSession) on flush.
+        if !test && dao && is_dvd_minus_seq(d.profile) {
+            if let Some(i) = d.tracks.iter().position(|t| t.reserved && !t.closed && t.recorded == t.size) {
+                let n = d.tracks[i].number;
+                d.close_track(n);
+                d.close_session(finalize);
+            }
+        }
+    }
+
+    fn close(&mut self, func: u8, number: u16) -> ScsiReply {
+        if let Err(r) = self.need_disc() {
+            return r;
+        }
+        let ms_finalize = self.wparams.multisession() == 0;
+        let d = self.disc.as_mut().unwrap();
+        if d.random {
+            return if matches!(func, 1 | 2) { ScsiReply::good(0) } else { illegal(0x24, 0x00) };
+        }
+        if d.finalized {
+            return illegal(0x2C, 0x00);
+        }
+        let ok = match func {
+            1 => d.close_track(number),
+            2 => {
+                // DVD+R / BD-R keep the disc appendable on func 2; CD and DVD-R follow page 05h MultiSession.
+                let fin = ms_finalize && (family(d.profile) == Family::Cd || is_dvd_minus_seq(d.profile));
+                d.close_session(fin)
+            }
+            5 | 6 if matches!(d.profile, 0x1B | 0x2B | 0x41) => d.close_session(true),
+            _ => return illegal(0x24, 0x00),
+        };
+        if ok {
+            ScsiReply::good(0)
+        } else {
+            illegal(0x2C, 0x00)
+        }
+    }
+}
+
+impl SimDisc {
+    /// Close track `number`. Reserved tracks are padded to their size; an invisible track
+    /// is cut at its NWA and a new invisible track takes the remaining space.
+    pub fn close_track(&mut self, number: u16) -> bool {
+        let Some(i) = self.tracks.iter().position(|t| t.number == number && !t.closed) else { return false };
+        let t = &mut self.tracks[i];
+        if t.reserved {
+            t.recorded = t.size;
+            t.closed = true;
+            return true;
+        }
+        if t.recorded == 0 {
+            return false;
+        }
+        let unit = write_unit(self.profile);
+        let used = (t.recorded.div_ceil(unit) * unit).min(t.size);
+        let rest = t.size - used;
+        t.size = used;
+        t.recorded = used;
+        t.closed = true;
+        let next = SimTrack {
+            number: t.number + 1,
+            start: t.start + used,
+            size: rest,
+            recorded: 0,
+            closed: false,
+            ..t.clone()
+        };
+        if rest > 0 {
+            self.tracks.push(next);
+        }
+        true
+    }
+
+    /// Close the last session: any open track with data is closed; the invisible track
+    /// moves to the next session, or the disc is finalized.
+    pub fn close_session(&mut self, finalize: bool) -> bool {
+        let s = self.session_count();
+        let open: Vec<u16> = self
+            .tracks
+            .iter()
+            .filter(|t| t.session == s && !t.closed && (t.recorded > 0 || t.reserved))
+            .map(|t| t.number)
+            .collect();
+        for n in open {
+            self.close_track(n);
+        }
+        if !self.tracks.iter().any(|t| t.session == s && t.closed) {
+            return false;
+        }
+        let first = s == 1;
+        let inv = self.tracks.last().filter(|t| !t.closed).map(|t| t.number);
+        match inv {
+            Some(_) if !finalize => {
+                let oh = session_overhead(self.profile, first);
+                let t = self.tracks.last_mut().unwrap();
+                if t.size <= oh {
+                    self.tracks.pop();
+                    self.finalized = true;
+                } else {
+                    t.session = s + 1;
+                    t.start += oh;
+                    t.size -= oh;
+                }
+            }
+            Some(_) => {
+                self.tracks.pop();
+                self.finalized = true;
+            }
+            None => self.finalized = true,
+        }
+        true
     }
 }
 

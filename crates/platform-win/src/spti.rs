@@ -196,6 +196,40 @@ impl ScsiTransport for SptiTransport {
     fn alignment(&self) -> usize {
         self.align
     }
+
+    /// IOCTL_CDROM_EXCLUSIVE_ACCESS (lock/unlock). **HW-unverified.** Fails if a volume on the drive
+    /// is open elsewhere (e.g. Explorer); the caller then burns without the lock.
+    fn exclusive(&mut self, on: bool) -> Result<bool, TransportError> {
+        // CTL_CODE(IOCTL_CDROM_BASE 0x2, 0x17, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
+        const IOCTL_CDROM_EXCLUSIVE_ACCESS: u32 = 0x0002_C05C;
+        const LOCK: u32 = 1;
+        const UNLOCK: u32 = 2;
+        // CDROM_EXCLUSIVE_LOCK { CDROM_EXCLUSIVE_ACCESS { RequestType, Flags }, CallerName[64] }
+        let mut req = [0u8; 72];
+        req[..4].copy_from_slice(&(if on { LOCK } else { UNLOCK }).to_le_bytes());
+        if on {
+            req[8..13].copy_from_slice(b"BURNO");
+        }
+        let len = if on { 72 } else { 8 };
+        let mut ret = 0u32;
+        // SAFETY: `req` is valid for `len` bytes; no output buffer; synchronous call.
+        let ok = unsafe {
+            DeviceIoControl(
+                self.h,
+                IOCTL_CDROM_EXCLUSIVE_ACCESS,
+                req.as_ptr() as *const c_void,
+                len,
+                null_mut(),
+                0,
+                &mut ret,
+                null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(last_err());
+        }
+        Ok(true)
+    }
 }
 
 /// Drive-letter based enumeration (GetLogicalDrives + GetDriveTypeW == DRIVE_CDROM).

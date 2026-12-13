@@ -4,7 +4,7 @@ Open-source CD/DVD/BD burning suite. Windows first, Linux and macOS later. GPLv3
 
 The engine talks to the drive directly with SCSI/MMC (Windows SPTI) — no cdrecord, IMAPI or other burn tools.
 
-Status: **M2** (read disc to ISO, verify, hash, speed; virtual drive) on top of M0–M1.
+Status: **M3** (burn ISO/UDF images to DVD±R/RW, DVD+R DL, BD-R/RE; test write; multisession) on top of M0–M2.
 [docs/hw-checklist.md](docs/hw-checklist.md) for what has been verified on real hardware (nothing yet).
 
 ```

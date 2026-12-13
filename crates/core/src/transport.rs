@@ -101,6 +101,12 @@ pub trait ScsiTransport: Send {
     fn alignment(&self) -> usize {
         1
     }
+
+    /// Take (`true`) or release exclusive access for a burn so the OS and other apps keep off the drive
+    /// (Windows: IOCTL_CDROM_EXCLUSIVE_ACCESS). Returns `false` where the platform has no such lock.
+    fn exclusive(&mut self, _on: bool) -> Result<bool, TransportError> {
+        Ok(false)
+    }
 }
 
 impl<T: ScsiTransport + ?Sized> ScsiTransport for Box<T> {
@@ -112,6 +118,9 @@ impl<T: ScsiTransport + ?Sized> ScsiTransport for Box<T> {
     }
     fn alignment(&self) -> usize {
         (**self).alignment()
+    }
+    fn exclusive(&mut self, on: bool) -> Result<bool, TransportError> {
+        (**self).exclusive(on)
     }
 }
 

@@ -45,6 +45,15 @@ impl Iso {
     }
 }
 
+impl burno_core::burn::Source for Iso {
+    fn len_bytes(&self) -> u64 {
+        self.len
+    }
+    fn open(&self) -> io::Result<Box<dyn Read + Send>> {
+        self.reader()
+    }
+}
+
 impl ImageSource for Iso {
     fn len_bytes(&self) -> u64 {
         self.len

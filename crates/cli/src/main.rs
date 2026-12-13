@@ -72,6 +72,35 @@ enum Cmd {
         /// Drive, or path to an image file
         target: String,
     },
+    /// Write an ISO/UDF image to a DVD or BD (CD arrives in M4)
+    Burn {
+        drive: String,
+        image: std::path::PathBuf,
+        /// Write speed in x (default: maximum)
+        #[arg(long)]
+        speed: Option<f64>,
+        /// Simulate: laser off, nothing recorded (DVD-R/-RW, CD-R/RW)
+        #[arg(long)]
+        test: bool,
+        /// Leave the disc appendable instead of finalizing it
+        #[arg(long)]
+        multisession: bool,
+        /// Skip reading the disc back after writing
+        #[arg(long)]
+        no_verify: bool,
+        /// Turn off buffer underrun protection
+        #[arg(long)]
+        no_bufe: bool,
+        /// Skip SEND OPC power calibration
+        #[arg(long)]
+        no_opc: bool,
+        /// Blank DVD-R/-RW: write incrementally instead of Disc-At-Once
+        #[arg(long)]
+        incremental: bool,
+        /// Show what would be written and stop
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Set the drive's read and write speed
     Speed {
         drive: String,
@@ -137,6 +166,18 @@ where
             } else {
                 ops::hash_disc(open(p, &resolve(p, target)?)?, out)
             }
+        }
+        Cmd::Burn { drive, image, speed, test, multisession, no_verify, no_bufe, no_opc, incremental, dry_run } => {
+            let o = burno_core::burn::BurnOptions {
+                speed_x: *speed,
+                test: *test,
+                verify: !no_verify,
+                finalize: !multisession,
+                bufe: !no_bufe,
+                opc: !no_opc,
+                incremental: *incremental,
+            };
+            ops::burn(open(p, &resolve(p, drive)?)?, image, o, *dry_run, out)
         }
         Cmd::Speed { drive, speed } => {
             let x = if speed.eq_ignore_ascii_case("max") { None } else { Some(speed.trim_end_matches('x').parse()?) };
@@ -321,6 +362,42 @@ mod tests {
         assert_eq!(sha(&h1), sha(&h2));
         assert!(s.contains(&sha(&h1)));
         go(Cmd::Speed { drive: "0".into(), speed: "max".into() });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn burn_virtual_blank() {
+        let dir = std::env::temp_dir().join(format!("burno-cli-m3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("in.iso");
+        let img: Vec<u8> = (0..300 * 2048u32 + 5).map(|i| (i % 253) as u8).collect();
+        std::fs::write(&src, &img).unwrap();
+        let disc = dir.join("disc.img");
+        let spec = burno_image::VirtualSpec::parse(&format!("dvd-r:{}", disc.display()));
+        let vp = burno_image::VirtualPlatform::new(&[spec]).unwrap();
+        let burn = |dry: bool, test: bool| {
+            let mut v = Vec::new();
+            let c = Cmd::Burn {
+                drive: "0".into(),
+                image: src.clone(),
+                speed: Some(8.0),
+                test,
+                multisession: false,
+                no_verify: false,
+                no_bufe: false,
+                no_opc: false,
+                incremental: false,
+                dry_run: dry,
+            };
+            run(&vp, &c, &mut v).map(|_| String::from_utf8(v).unwrap())
+        };
+        let s = burn(true, false).unwrap();
+        assert!(s.contains("Plan       DvdMinusDao") && s.contains("301 blocks"), "{s}");
+        let s = burn(false, false).unwrap();
+        assert!(s.contains("Burned     301 blocks") && s.contains("Verify     OK"), "{s}");
+        let mut on_disc = std::fs::read(&disc).unwrap();
+        on_disc.truncate(img.len());
+        assert_eq!(on_disc, img);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
