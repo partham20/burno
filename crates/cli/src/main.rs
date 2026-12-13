@@ -72,14 +72,14 @@ enum Cmd {
         /// Drive, or path to an image file
         target: String,
     },
-    /// Write an ISO/UDF image to a DVD or BD (CD arrives in M4)
+    /// Write an ISO/UDF image to a CD, DVD or BD
     Burn {
         drive: String,
         image: std::path::PathBuf,
         /// Write speed in x (default: maximum)
         #[arg(long)]
         speed: Option<f64>,
-        /// Simulate: laser off, nothing recorded (DVD-R/-RW, CD-R/RW)
+        /// Simulate: laser off, nothing recorded (CD-R/RW, DVD-R/-RW)
         #[arg(long)]
         test: bool,
         /// Leave the disc appendable instead of finalizing it
@@ -94,7 +94,7 @@ enum Cmd {
         /// Skip SEND OPC power calibration
         #[arg(long)]
         no_opc: bool,
-        /// Blank DVD-R/-RW: write incrementally instead of Disc-At-Once
+        /// Blank CD or DVD-R/-RW: Track-At-Once / incremental instead of SAO / DAO
         #[arg(long)]
         incremental: bool,
         /// Show what would be written and stop
@@ -372,32 +372,34 @@ mod tests {
         let src = dir.join("in.iso");
         let img: Vec<u8> = (0..300 * 2048u32 + 5).map(|i| (i % 253) as u8).collect();
         std::fs::write(&src, &img).unwrap();
-        let disc = dir.join("disc.img");
-        let spec = burno_image::VirtualSpec::parse(&format!("dvd-r:{}", disc.display()));
-        let vp = burno_image::VirtualPlatform::new(&[spec]).unwrap();
-        let burn = |dry: bool, test: bool| {
-            let mut v = Vec::new();
-            let c = Cmd::Burn {
-                drive: "0".into(),
-                image: src.clone(),
-                speed: Some(8.0),
-                test,
-                multisession: false,
-                no_verify: false,
-                no_bufe: false,
-                no_opc: false,
-                incremental: false,
-                dry_run: dry,
+        for (media, flow) in [("dvd-r", "DvdMinusDao"), ("cd-r", "CdSao")] {
+            let disc = dir.join(format!("{media}.img"));
+            let spec = burno_image::VirtualSpec::parse(&format!("{media}:{}", disc.display()));
+            let vp = burno_image::VirtualPlatform::new(&[spec]).unwrap();
+            let burn = |dry: bool| {
+                let mut v = Vec::new();
+                let c = Cmd::Burn {
+                    drive: "0".into(),
+                    image: src.clone(),
+                    speed: Some(8.0),
+                    test: false,
+                    multisession: false,
+                    no_verify: false,
+                    no_bufe: false,
+                    no_opc: false,
+                    incremental: false,
+                    dry_run: dry,
+                };
+                run(&vp, &c, &mut v).map(|_| String::from_utf8(v).unwrap())
             };
-            run(&vp, &c, &mut v).map(|_| String::from_utf8(v).unwrap())
-        };
-        let s = burn(true, false).unwrap();
-        assert!(s.contains("Plan       DvdMinusDao") && s.contains("301 blocks"), "{s}");
-        let s = burn(false, false).unwrap();
-        assert!(s.contains("Burned     301 blocks") && s.contains("Verify     OK"), "{s}");
-        let mut on_disc = std::fs::read(&disc).unwrap();
-        on_disc.truncate(img.len());
-        assert_eq!(on_disc, img);
+            let s = burn(true).unwrap();
+            assert!(s.contains(&format!("Plan       {flow}")) && s.contains("301 blocks"), "{s}");
+            let s = burn(false).unwrap();
+            assert!(s.contains("Burned     301 blocks") && s.contains("Verify     OK"), "{s}");
+            let mut on_disc = std::fs::read(&disc).unwrap();
+            on_disc.truncate(img.len());
+            assert_eq!(on_disc, img);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

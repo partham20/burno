@@ -26,7 +26,7 @@ impl Msf {
         }
     }
     pub fn from_lba(lba: i32) -> Self {
-        let f = if lba < 0 { lba + 450_150 } else { lba + 150 };
+        let f = if lba < -150 { lba + 450_150 } else { lba + 150 };
         Self { m: (f / 4500) as u8, s: (f / 75 % 60) as u8, f: (f % 75) as u8 }
     }
     /// From a 4-byte field `00 MM SS FF`.

@@ -492,6 +492,9 @@ pub struct SimDrive {
     pub busy: u8,
     /// Number of SEND OPC commands accepted.
     pub opc_count: u32,
+    /// Cue sheet from SEND CUE SHEET (CD SAO) and the next LBA the host must write.
+    pub cue: Option<crate::cue::CueSheet>,
+    pub sao_next: i32,
     events: VecDeque<MediaEventCode>,
     unit_attention: Option<SenseBuf>,
     injections: VecDeque<SenseBuf>,
@@ -567,6 +570,8 @@ impl SimDrive {
             test_off: 0,
             busy: 0,
             opc_count: 0,
+            cue: None,
+            sao_next: 0,
             events: VecDeque::new(),
             unit_attention: None,
             injections: VecDeque::new(),
@@ -822,6 +827,26 @@ impl SimDrive {
             }
             op::WRITE_10 | op::WRITE_12 => self.write(cdb, data),
             op::RESERVE_TRACK => self.reserve(be32(cdb, 5)),
+            op::SEND_CUE_SHEET => {
+                let DataDir::Out(p) = data else { return illegal(0x24, 0x00) };
+                let d = disc!();
+                if family(d.profile) != Family::Cd || self.wparams.write_type() != 2 {
+                    return illegal(0x2C, 0x00);
+                }
+                if !d.open_track().is_some_and(|t| t.recorded == 0 && t.start == 0) {
+                    return illegal(0x2C, 0x00);
+                }
+                let free = d.open_track().map(|t| t.size).unwrap_or(0) as i32;
+                match crate::cue::CueSheet::parse(p) {
+                    Ok(c) if c.span().1 <= free => {
+                        self.sao_next = c.span().0;
+                        self.cue = Some(c);
+                        ScsiReply::good(0)
+                    }
+                    Ok(_) => illegal(0x24, 0x00),
+                    Err(_) => illegal(0x26, 0x00),
+                }
+            }
             op::SYNC_CACHE => {
                 if let Err(r) = self.need_disc() {
                     return r;
@@ -936,6 +961,35 @@ impl SimDrive {
         if test && !test_write_ok(d.profile) {
             return illegal(0x30, 0x05);
         }
+        let wt = self.wparams.write_type();
+        if family(d.profile) == Family::Cd && !d.random {
+            if !matches!(wt, 1 | 2) {
+                return illegal(0x2C, 0x00);
+            }
+            if wt == 2 {
+                let Some(cue) = &self.cue else { return illegal(0x2C, 0x00) };
+                let l = lba as i32;
+                if l != self.sao_next || l + n as i32 > cue.span().1 {
+                    return illegal(0x21, 0x02);
+                }
+                self.sao_next += n as i32;
+                if !test {
+                    let t = d.tracks.last_mut().unwrap();
+                    t.recorded = self.sao_next.max(0) as u32 - t.start;
+                    let mut st = d.data.lock();
+                    for i in 0..n as i32 {
+                        if l + i >= 0 {
+                            let o = i as usize * DATA_BLOCK;
+                            if st.write((l + i) as u32, &b[o..o + DATA_BLOCK]).is_err() {
+                                return sense(SenseKey::MediumError, 0x0C, 0x00);
+                            }
+                        }
+                    }
+                }
+                self.pending = (self.pending + b.len() as u32).min(buf_len);
+                return ScsiReply::good(b.len());
+            }
+        }
         if d.random {
             if d.unformatted {
                 return sense(SenseKey::MediumError, 0x31, 0x00);
@@ -1011,8 +1065,17 @@ impl SimDrive {
         self.test_off = 0;
         let dao = self.wparams.write_type() == 2;
         let finalize = self.wparams.multisession() == 0;
+        let cue = self.cue.take();
+        let sao_done = cue.is_some_and(|c| self.sao_next == c.span().1);
         let Some(d) = self.disc.as_mut() else { return };
         let _ = d.data.lock().flush();
+        // CD SAO: the drive writes the lead-out and closes the session once the whole cue sheet was written.
+        if !test && dao && sao_done && family(d.profile) == Family::Cd {
+            if let Some(n) = d.open_track().map(|t| t.number) {
+                d.close_track(n);
+                d.close_session(finalize);
+            }
+        }
         // DVD-R DAO: the drive closes the reserved track and the session (finalizing per MultiSession) on flush.
         if !test && dao && is_dvd_minus_seq(d.profile) {
             if let Some(i) = d.tracks.iter().position(|t| t.reserved && !t.closed && t.recorded == t.size) {

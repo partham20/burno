@@ -10,6 +10,7 @@ pub mod burn;
 pub mod bytes;
 pub mod cdb;
 pub mod config;
+pub mod cue;
 pub mod drive;
 pub mod error;
 pub mod events;

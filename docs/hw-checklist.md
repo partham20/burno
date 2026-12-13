@@ -64,3 +64,14 @@ medium (type + MID if known), Windows version, admin or not, and attach the `--t
 | 10 | Explorer window open on the drive during burn | exclusive-lock warning or lock taken; burn still OK | ☐ |
 | 11 | `--speed 4` | `B6` accepted, slower write | ☐ |
 | 12 | buffer line | `drv %` values plausible (not stuck at 0/100) | ☐ |
+
+## M4 — CD data
+| # | Test | Expected | Result |
+|---|---|---|---|
+| 1 | blank CD-R, `burno burn E: x.iso` | SAO; verify OK; mounts in Windows; hash = image hash | ☐ |
+| 2 | `--trace`: first `2A` | LBA FFFFFF6A (−150), cue `5D` accepted | ☐ |
+| 3 | CD-R `--multisession`, then second burn | session 2 TAO at the NWA the drive reports; `burno media` lists 2 sessions | ☐ |
+| 4 | Windows sees session 2 contents | note result (Mode 1 multisession may show only session 1 until M6/M7) | ☐ |
+| 5 | CD-RW `--test` | completes, disc stays blank | ☐ |
+| 6 | `--incremental` on blank CD-R | TAO, `5B` func 1 then 2, finalized | ☐ |
+| 7 | 700 MB image on 80 min CD-R | fits, verify OK; 703 MB refused with free-space error | ☐ |
