@@ -4,7 +4,7 @@ Open-source CD/DVD/BD burning suite. Windows first, Linux and macOS later. GPLv3
 
 The engine talks to the drive directly with SCSI/MMC (Windows SPTI) — no cdrecord, IMAPI or other burn tools.
 
-Status: **M15** (Explorer menu, installer, portable zip, signed auto-update) on top of M14 (desktop app: Tauri window with burn queue, projects, drag and drop), M13 (quality scan: C2 errors, unreadable sectors, read speed curve), M12 (DVD-Video and BD-Video discs, UDF 2.50/2.60), M11 (DVD+R DL layer break, CD overburn, M-DISC, parallel burns on several drives), M10 (NRG, MDS/MDF and CloneCD images: burn, dump, convert), M9 (audio ripping to FLAC/WAV with C2 re-reads and AccurateRip, BIN/CUE dump with sub-channel, disc copy), M8 (audio CDs, CD-Text, BIN/CUE, mixed mode, CD-Extra) and M0–M7 (burn images, files and folders as ISO 9660 + Joliet + UDF, El Torito, multisession, erase, format).
+Status: **M16** (Linux: SG_IO on /dev/srN) on top of M15 (Explorer menu, installer, portable zip, signed auto-update), M14 (desktop app: Tauri window with burn queue, projects, drag and drop), M13 (quality scan: C2 errors, unreadable sectors, read speed curve), M12 (DVD-Video and BD-Video discs, UDF 2.50/2.60), M11 (DVD+R DL layer break, CD overburn, M-DISC, parallel burns on several drives), M10 (NRG, MDS/MDF and CloneCD images: burn, dump, convert), M9 (audio ripping to FLAC/WAV with C2 re-reads and AccurateRip, BIN/CUE dump with sub-channel, disc copy), M8 (audio CDs, CD-Text, BIN/CUE, mixed mode, CD-Extra) and M0–M7 (burn images, files and folders as ISO 9660 + Joliet + UDF, El Torito, multisession, erase, format).
 [docs/hw-checklist.md](docs/hw-checklist.md) for what has been verified on real hardware (nothing yet).
 
 Desktop app (Windows 10/11, uses the built-in WebView2):
@@ -15,6 +15,8 @@ target\release\burno-gui.exe          # BURNO_GUI_SOURCE=mock to try it on simul
 ```
 
 Installer and portable zip: built by `.github/workflows/release.yml` (see docs/milestones/M15.md for the release steps and signing keys).
+
+Linux: same commands; drives are `sr0`, `sr1`, … Your user needs to be in the group that owns `/dev/sr0` (usually `cdrom` or `optical`). The desktop app needs WebKitGTK 4.1 (`libwebkit2gtk-4.1-dev` to build).
 
 Command line:
 

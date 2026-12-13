@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/core", "crates/image", "crates/fs",
-    "crates/audio", "crates/platform-win", "crates/cli", "crates/gui"]
+    "crates/audio", "crates/platform-win", "crates/platform-linux", "crates/cli", "crates/gui"]
 
 [workspace.package]
 version = "0.0.1"
@@ -13,6 +13,7 @@ rust-version = "1.85"
 [workspace.dependencies]
 burno-core = { path = "crates/core" }
 burno-platform-win = { path = "crates/platform-win" }
+burno-platform-linux = { path = "crates/platform-linux" }
 burno-image = { path = "crates/image" }
 burno-fs = { path = "crates/fs" }
 burno-audio = { path = "crates/audio", default-features = false }

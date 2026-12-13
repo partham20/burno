@@ -28,6 +28,9 @@ env_logger = { version = "0.11", default-features = false, features = ["auto-col
 [target.'cfg(windows)'.dependencies]
 burno-platform-win.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+burno-platform-linux.workspace = true
+
 [features]
 default = ["net"]
 # AccurateRip online lookups
