@@ -29,6 +29,7 @@ pub mod modepage;
 pub mod perf;
 pub mod read;
 pub mod rip;
+pub mod scan;
 pub mod sector;
 pub mod sense;
 pub mod sim;

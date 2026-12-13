@@ -158,6 +158,42 @@ pub fn hash_disc<T: ScsiTransport + 'static>(mut d: Drive<T>, out: &mut dyn Writ
     print_digests(&dg, out)
 }
 
+pub fn scan<T: ScsiTransport + 'static>(
+    mut d: Drive<T>,
+    o: burno_core::scan::ScanOptions,
+    csv: Option<&Path>,
+    out: &mut dyn Write,
+) -> Res {
+    let ox = one_x(&mut d);
+    let job = Job::spawn(move |ctx| d.quality_scan(&o, ctx));
+    let r = run_job(job, ox)?;
+    let name = burno_core::config::profile_name(r.profile);
+    writeln!(out, "Scan       {name}, LBA {} to {} ({} sectors)", r.start, r.end, r.end - r.start)?;
+    if r.c2 {
+        writeln!(
+            out,
+            "C2         {} bytes in {} sectors (max {} sectors/s)",
+            r.c2_bytes(),
+            r.c2_sectors(),
+            r.c2_max()
+        )?;
+    } else if burno_core::config::family(r.profile) == burno_core::config::Family::Cd {
+        writeln!(out, "C2         not read (drive gives no C2 pointers, or --no-c2)")?;
+    }
+    writeln!(out, "Unreadable {} sectors", r.unreadable.len())?;
+    if !r.unreadable.is_empty() {
+        writeln!(out, "  at       {:?}", &r.unreadable[..r.unreadable.len().min(20)])?;
+    }
+    let (avg, min, max) = r.speed();
+    writeln!(out, "Speed      avg {avg:.1}x, min {min:.1}x, max {max:.1}x")?;
+    writeln!(out, "Result     {}", r.verdict())?;
+    if let Some(p) = csv {
+        std::fs::write(p, r.csv())?;
+        writeln!(out, "CSV        {}", p.display())?;
+    }
+    Ok(())
+}
+
 pub fn hash_file(path: &Path, out: &mut dyn Write) -> Res {
     let f = File::open(path)?;
     let len = f.metadata()?.len();
