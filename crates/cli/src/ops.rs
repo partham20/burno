@@ -357,6 +357,135 @@ pub fn burn<T: ScsiTransport + 'static>(
     Ok(())
 }
 
+/// Burn the same image or file set on several drives at once (blank discs only).
+pub fn burn_many<T: ScsiTransport + 'static>(
+    drives: Vec<(String, Drive<T>)>,
+    paths: &[std::path::PathBuf],
+    fs: &crate::FsArgs,
+    o: burno_core::burn::BurnOptions,
+    dry_run: bool,
+    out: &mut dyn Write,
+) -> Res {
+    if paths.len() == 1
+        && paths[0].extension().is_some_and(|e| ["cue", "ccd", "mds", "nrg"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+    {
+        return Err("parallel burns take an ISO image or files and folders (burn CD images one drive at a time)".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    if let Some((n, _)) = drives.iter().find(|(n, _)| !seen.insert(n.to_ascii_lowercase())) {
+        return Err(format!("drive {n} is listed twice").into());
+    }
+    let mut ds = drives;
+    for (n, d) in &mut ds {
+        if d.read_disc_info()?.status != burno_core::media::DiscStatus::Empty {
+            return Err(format!("{n}: parallel burns need a blank disc in every drive").into());
+        }
+    }
+    let src = std::sync::Arc::new(input(paths, fs, None, !o.finalize)?.src);
+    let mut jobs = Vec::new();
+    for (n, mut d) in ds {
+        let plan = d.plan_burn(src.len_bytes(), &o).map_err(|e| format!("{n}: {e}"))?;
+        writeln!(
+            out,
+            "Plan       {n}: {:?}, {} blocks on {}{}",
+            plan.flow,
+            plan.blocks,
+            crate::medium(plan.profile),
+            plan.layer_break.map(|l| format!(", layer break {l}")).unwrap_or_default()
+        )?;
+        jobs.push((n, d));
+    }
+    if dry_run {
+        return Ok(());
+    }
+    let jobs: Vec<_> = jobs
+        .into_iter()
+        .map(|(n, mut d)| {
+            let (src, o) = (src.clone(), o.clone());
+            (n, Job::spawn(move |ctx| d.burn(src.as_ref().as_ref(), &o, ctx)))
+        })
+        .collect();
+    if let Some(m) = CURRENT.get() {
+        // Ctrl+C cancels the first; the others are cancelled below once it stops.
+        *m.lock().unwrap() = Some(jobs[0].1.cancel.clone());
+    }
+    let tty = std::io::stderr().is_terminal();
+    let mut state: Vec<(Stage, f64, bool)> = vec![(Stage::Preparing, 0.0, false); jobs.len()];
+    let mut live = jobs.len();
+    while live > 0 {
+        live = 0;
+        let mut line = false;
+        for (i, (n, j)) in jobs.iter().enumerate() {
+            loop {
+                match j.events.try_recv() {
+                    Ok(Event::Stage(s)) => {
+                        state[i].0 = s;
+                        state[i].1 = 0.0;
+                        if !tty && s != Stage::Done {
+                            eprintln!("{n}: {}...", stage_name(s));
+                        }
+                    }
+                    Ok(Event::Progress { done, total }) if total > 0 => {
+                        state[i].1 = done as f64 * 100.0 / total as f64;
+                        line = true;
+                    }
+                    Ok(Event::Info(m)) => eprintln!("\r{n}: {m}"),
+                    Ok(Event::Warn(m)) => eprintln!("\r{n}: warning: {m}"),
+                    Ok(_) => {}
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        live += 1;
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        state[i].2 = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if jobs[0].1.cancel.is_cancelled() {
+            for (_, j) in &jobs[1..] {
+                j.cancel.cancel();
+            }
+        }
+        if line && tty {
+            let s: Vec<String> = jobs
+                .iter()
+                .zip(&state)
+                .map(|((n, _), (st, p, _))| format!("{n} {} {p:5.1}%", stage_name(*st)))
+                .collect();
+            eprint!("\r{}   ", s.join("  "));
+        }
+        if live > 0 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    if tty {
+        eprintln!();
+    }
+    if let Some(m) = CURRENT.get() {
+        *m.lock().unwrap() = None;
+    }
+    let mut failed = 0;
+    for (n, j) in jobs {
+        match j.join() {
+            Ok(r) => {
+                let what = if r.test { "Simulated" } else { "Burned" };
+                let v = if r.verified.is_some() { ", verify OK" } else { "" };
+                writeln!(out, "{what:<10} {n}: {} blocks in {:.1}s{v}", r.plan.blocks, r.elapsed.as_secs_f64())?;
+            }
+            Err(e) => {
+                failed += 1;
+                writeln!(out, "Failed     {n}: {e}")?;
+            }
+        }
+    }
+    if failed > 0 {
+        return Err(format!("{failed} of the drives failed").into());
+    }
+    Ok(())
+}
+
 pub fn erase<T: ScsiTransport + 'static>(d: Drive<T>, full: bool, out: &mut dyn Write) -> Res {
     let mut d = d;
     let job = Job::spawn(move |ctx| d.erase(full, ctx));

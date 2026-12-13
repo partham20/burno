@@ -91,7 +91,16 @@ pub struct BurnOptions {
     /// Verify CD audio tracks too, reading with this combined (read + write) offset in samples.
     /// `None` skips audio verify: most drives place audio a few samples off.
     pub audio_offset: Option<i32>,
+    /// DVD+R DL: L0 size in blocks; `None` = automatic (middle of the image when it does not fit on L0).
+    pub layer_break: Option<u32>,
+    /// CD SAO only: allow writing past the disc's nominal capacity (up to [`OVERBURN_MAX`]).
+    pub overburn: bool,
 }
+
+/// Most blocks accepted past the nominal end of a CD with `overburn` (2 minutes).
+pub const OVERBURN_MAX: u32 = 2 * 60 * 75;
+/// Default write speed cap for DVD M-DISC (media rated 4x).
+pub const MDISC_DVD_X: f64 = 4.0;
 
 impl Default for BurnOptions {
     fn default() -> Self {
@@ -104,6 +113,8 @@ impl Default for BurnOptions {
             opc: true,
             incremental: false,
             audio_offset: None,
+            layer_break: None,
+            overburn: false,
         }
     }
 }
@@ -122,6 +133,12 @@ pub struct BurnPlan {
     pub free: u32,
     /// Track that receives the data (sequential flows).
     pub track: u16,
+    /// DVD+R DL: L0 size the burn will set before writing.
+    pub layer_break: Option<u32>,
+    /// Blocks written past the nominal capacity (CD overburn).
+    pub overburn: u32,
+    /// Millenniata M-DISC media (from the media ID).
+    pub mdisc: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -162,6 +179,25 @@ pub fn flow_for(profile: u16, status: DiscStatus, opts: &BurnOptions) -> Result<
     Ok(flow)
 }
 
+/// Fails when `need` blocks do not fit in `free`, unless CD SAO overburn allows it; returns the excess.
+pub fn check_fit(need: u32, free: u32, flow: Flow, opts: &BurnOptions) -> Result<u32, MmcError> {
+    if need <= free {
+        return Ok(0);
+    }
+    let over = need - free;
+    let msg = |extra: &str| Err(MmcError::Invalid(format!("image needs {need} blocks, disc has {free} free{extra}")));
+    if !opts.overburn {
+        return msg("");
+    }
+    if flow != Flow::CdSao {
+        return msg(" (overburn works only for CD in SAO mode: blank disc, without --incremental)");
+    }
+    if over > OVERBURN_MAX {
+        return msg(&format!(" ({over} over; overburn is limited to {OVERBURN_MAX} blocks)"));
+    }
+    Ok(over)
+}
+
 impl<T: ScsiTransport> Drive<T> {
     /// Decide flow, start LBA and size; fails if the image does not fit.
     pub fn plan_burn(&mut self, bytes: u64, opts: &BurnOptions) -> Result<BurnPlan, MmcError> {
@@ -188,12 +224,26 @@ impl<T: ScsiTransport> Drive<T> {
             (nwa, t.free_blocks, t.track)
         };
         let write_blocks = if flow == Flow::DvdMinusDao { blocks.div_ceil(unit) * unit } else { blocks };
-        if write_blocks > free {
-            return Err(MmcError::Invalid(format!(
-                "image needs {write_blocks} blocks, disc has {free} free (overburn arrives in M11)"
-            )));
+        let mut free = free;
+        let mut layer_break = None;
+        if let Some(lb) = self.layer_boundary(profile).ok().flatten() {
+            if crate::layer::settable(profile) && start == 0 {
+                layer_break = crate::layer::choose_break(write_blocks, &lb, opts.layer_break)?;
+                if let Some(l0) = layer_break.or(lb.fixed.then_some(lb.l0)) {
+                    // DVD+R DL is written opposite track path: L1 holds at most what L0 holds.
+                    free = free.min(2 * l0);
+                }
+            } else if opts.layer_break.is_some() {
+                return Err(MmcError::Invalid(
+                    "the layer break can only be set on a blank DVD+R DL (DVD-R DL and BD choose their own)".into(),
+                ));
+            }
+        } else if opts.layer_break.is_some() {
+            return Err(MmcError::Invalid("--layer-break needs a double-layer DVD".into()));
         }
-        Ok(BurnPlan { profile, flow, start, blocks, write_blocks, free, track })
+        let overburn = check_fit(write_blocks, free, flow, opts)?;
+        let mdisc = self.media_id(profile).ok().flatten().is_some_and(|m| m.is_mdisc());
+        Ok(BurnPlan { profile, flow, start, blocks, write_blocks, free, track, layer_break, overburn, mdisc })
     }
 
     /// MODE SELECT(10) with PF=1 for one page (bytes as returned by [`Drive::mode_sense`]).
@@ -330,8 +380,25 @@ impl<T: ScsiTransport> Drive<T> {
         } else if opts.bufe {
             log::debug!(target: "burno", "{:?}: underrun protection is managed by the drive", plan.flow);
         }
-        if let Err(e) = self.set_speed(plan.profile, None, opts.speed_x) {
+        let mut speed = opts.speed_x;
+        if plan.mdisc && family(plan.profile) == Family::Dvd && speed.is_none() {
+            ctx.info(format!("M-DISC DVD: writing at {MDISC_DVD_X}x (rated speed)"));
+            speed = Some(MDISC_DVD_X);
+        }
+        if let Err(e) = self.set_speed(plan.profile, None, speed) {
             ctx.warn(format!("could not set write speed: {e}"));
+        }
+        if let Some(l0) = plan.layer_break {
+            ctx.info(format!("layer break: L0 {l0} blocks, L1 {} blocks", plan.write_blocks.saturating_sub(l0)));
+            if !opts.test {
+                self.set_layer_break(l0)?;
+            }
+        }
+        if plan.overburn > 0 {
+            ctx.warn(format!(
+                "overburning {} blocks past the disc's capacity; the drive may refuse or the end may not read back",
+                plan.overburn
+            ));
         }
         if opts.opc && plan.flow != Flow::Overwrite {
             ctx.stage(Stage::Calibrating);
@@ -695,5 +762,105 @@ mod tests {
         );
         assert!(ev.iter().any(|e| matches!(e, Event::Buffer { drive: Some(_), .. })));
         assert!(ev.iter().any(|e| matches!(e, Event::Progress { done: 1280, total: 1280 })));
+    }
+
+    fn small_dl(mut d: SimDisc, capacity: u32) -> SimDisc {
+        d.capacity = capacity;
+        d.l0 = capacity / 2;
+        d.tracks[0].size = capacity;
+        d
+    }
+
+    fn infos(f: impl FnOnce(&Ctx)) -> Vec<String> {
+        let (ctx, rx) = Ctx::channel();
+        f(&ctx);
+        drop(ctx);
+        rx.iter()
+            .filter_map(|e| match e {
+                Event::Info(m) | Event::Warn(m) => Some(m),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dvd_plus_r_dl_layer_break() {
+        // image larger than L0: split in the middle, ECC-aligned, set before the first WRITE
+        let mut d = drive(small_dl(SimDisc::dvd_plus_r_dl(), 4000));
+        let msgs = infos(|ctx| {
+            let r = d.burn(&image(2500, 0), &BurnOptions::default(), ctx).unwrap();
+            assert_eq!(r.plan.layer_break, Some(1264));
+            assert!(r.verified.is_some());
+        });
+        assert!(msgs.iter().any(|m| m.contains("L0 1264 blocks, L1 1236")), "{msgs:?}");
+        let h = &d.transport().history;
+        let send = h.iter().position(|c| c[0] == op::SEND_DISC_STRUCTURE).unwrap();
+        assert!(send < h.iter().position(|c| c[0] == op::WRITE_10 || c[0] == op::WRITE_12).unwrap());
+        let disc = d.transport().disc.clone().unwrap();
+        assert_eq!((disc.l0, disc.l0_fixed), (1264, true));
+        let lb = d.layer_boundary(0x2B).unwrap().unwrap();
+        assert!(lb.fixed);
+        // image that fits on L0: drive default, nothing sent
+        let mut d = drive(small_dl(SimDisc::dvd_plus_r_dl(), 4000));
+        let r = d.burn(&image(1500, 0), &BurnOptions::default(), &Ctx::default()).unwrap();
+        assert_eq!(r.plan.layer_break, None);
+        assert!(!ops(&d).contains(&op::SEND_DISC_STRUCTURE));
+        // requested break
+        let mut d = drive(small_dl(SimDisc::dvd_plus_r_dl(), 4000));
+        let o = BurnOptions { layer_break: Some(1600), ..Default::default() };
+        assert_eq!(d.plan_burn(2500 * BLOCK as u64, &o).unwrap().layer_break, Some(1600));
+        for bad in [1000, 1601, 2016] {
+            let o = BurnOptions { layer_break: Some(bad), ..Default::default() };
+            assert!(d.plan_burn(2500 * BLOCK as u64, &o).is_err(), "{bad}");
+        }
+        // too big for two layers
+        assert!(d.plan_burn(4001 * BLOCK as u64, &BurnOptions::default()).is_err());
+        // break only on DVD+R DL
+        let o = BurnOptions { layer_break: Some(1600), ..Default::default() };
+        assert!(drive(SimDisc::dvd_plus_r()).plan_burn(100 * BLOCK as u64, &o).is_err());
+        let mut d = drive(small_dl(SimDisc::dvd_minus_r_dl(), 4000));
+        assert!(d.plan_burn(2500 * BLOCK as u64, &o).is_err());
+        let r = d.burn(&image(2500, 0), &BurnOptions::default(), &Ctx::default()).unwrap();
+        assert_eq!(r.plan.layer_break, None);
+        assert!(!ops(&d).contains(&op::SEND_DISC_STRUCTURE));
+    }
+
+    #[test]
+    fn mdisc_dvd_speed_cap() {
+        let mut d = drive(SimDisc::dvd_plus_r_mdisc());
+        let msgs = infos(|ctx| {
+            let r = d.burn(&image(200, 0), &BurnOptions::default(), ctx).unwrap();
+            assert!(r.plan.mdisc);
+        });
+        assert!(msgs.iter().any(|m| m.contains("M-DISC")), "{msgs:?}");
+        let mut d = drive(SimDisc::dvd_plus_r());
+        assert!(!d.plan_burn(200 * BLOCK as u64, &BurnOptions::default()).unwrap().mdisc);
+    }
+
+    #[test]
+    fn cd_overburn() {
+        let mut disc = SimDisc::cd_r();
+        disc.capacity = 3000;
+        disc.tracks[0].size = 3000;
+        disc.overburn = 500;
+        let mut d = drive(disc.clone());
+        let e = d.plan_burn(3200 * BLOCK as u64, &BurnOptions::default()).unwrap_err();
+        assert!(e.to_string().contains("3000 free"), "{e}");
+        let o = BurnOptions { overburn: true, ..Default::default() };
+        let msgs = infos(|ctx| {
+            let r = d.burn(&image(3200, 0), &o, ctx).unwrap();
+            assert_eq!(r.plan.overburn, 200);
+            assert!(r.verified.is_some());
+        });
+        assert!(msgs.iter().any(|m| m.contains("overburning 200 blocks")), "{msgs:?}");
+        // the drive refuses more than the disc takes
+        let mut d = drive(disc.clone());
+        assert!(d.burn(&image(3600, 0), &o, &Ctx::default()).is_err());
+        // TAO and DVD: no overburn
+        let o2 = BurnOptions { overburn: true, incremental: true, ..Default::default() };
+        let e = drive(disc).plan_burn(3200 * BLOCK as u64, &o2).unwrap_err();
+        assert!(e.to_string().contains("SAO"), "{e}");
+        assert!(check_fit(100 + OVERBURN_MAX + 1, 100, Flow::CdSao, &o).is_err());
+        assert!(check_fit(10, 5, Flow::DvdPlus, &o).is_err());
     }
 }

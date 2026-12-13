@@ -21,6 +21,7 @@ pub mod hex;
 pub mod info;
 pub mod inquiry;
 pub mod job;
+pub mod layer;
 pub mod logging;
 pub mod media;
 pub mod mock;

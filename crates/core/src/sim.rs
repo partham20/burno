@@ -62,6 +62,11 @@ pub struct SimDisc {
     /// Unformatted random-access media (fresh DVD+RW / BD-RE).
     pub unformatted: bool,
     pub layers: u8,
+    /// Double-layer DVD: L0 data zone capacity, and whether it is fixed (set by the host or by writing).
+    pub l0: u32,
+    pub l0_fixed: bool,
+    /// Blocks past `capacity` the disc and drive accept in CD SAO (overburn); 0 = none.
+    pub overburn: u32,
     pub mid: Option<MediaId>,
     pub atip: Option<Atip>,
     /// Raw CD-Text packs (18 bytes each).
@@ -123,6 +128,9 @@ impl SimDisc {
             random,
             unformatted: false,
             layers: 1,
+            l0: 0,
+            l0_fixed: false,
+            overburn: 0,
             mid: None,
             atip: None,
             cd_text: Vec::new(),
@@ -223,6 +231,24 @@ impl SimDisc {
         let mut d = Self::blank(0x2B, 4_173_824, &[3324, 5540, 11_080]);
         d.mid = Self::mid("MKM", "001", 0);
         d.layers = 2;
+        d.l0 = d.capacity / 2;
+        d
+    }
+
+    /// Blank DVD-R DL 8.5 GB (sequential).
+    pub fn dvd_minus_r_dl() -> Self {
+        let mut d = Self::blank(0x15, 4_171_712, &[5540, 11_080]);
+        d.mid = Some(MediaId { manufacturer: "MKM 03RD30".into(), media_type: String::new(), revision: None });
+        d.layers = 2;
+        d.l0 = d.capacity / 2;
+        d
+    }
+
+    /// Blank DVD+R M-DISC 4.7 GB.
+    pub fn dvd_plus_r_mdisc() -> Self {
+        let mut d = Self::dvd_plus_r();
+        d.mid = Self::mid("MILLENNI", "001", 0);
+        d.write_speeds_kbps = vec![5540, 11_080, 22_160];
         d
     }
 
@@ -876,6 +902,9 @@ impl SimDrive {
                         d.mid.as_ref().map(mid_enc::dvd_plus)
                     }
                     (1, 0x00, Family::Bd) => d.mid.as_ref().map(mid_enc::bd),
+                    (0, 0x20, Family::Dvd) if d.layers > 1 => {
+                        Some(crate::layer::LayerBoundary { l0: d.l0, fixed: d.l0_fixed }.encode())
+                    }
                     (_, _, Family::Cd) => return sense(SenseKey::IllegalRequest, 0x30, 0x02),
                     _ => None,
                 };
@@ -948,6 +977,28 @@ impl SimDrive {
                     _ => illegal(0x26, 0x00),
                 }
             }
+            op::SEND_DISC_STRUCTURE => {
+                let DataDir::Out(p) = data else { return illegal(0x24, 0x00) };
+                disc!();
+                let d = self.disc.as_mut().unwrap();
+                if cdb[7] != 0x20 || d.profile != 0x2B {
+                    return illegal(0x24, 0x00);
+                }
+                if d.l0_fixed || !d.open_track().is_some_and(|t| t.recorded == 0 && t.start == 0) {
+                    return illegal(0x2C, 0x00);
+                }
+                let Ok(lb) = crate::layer::LayerBoundary::parse(p) else { return illegal(0x26, 0x00) };
+                if lb.l0 == 0 || lb.l0 % 16 != 0 || lb.l0 > d.l0 {
+                    return illegal(0x26, 0x00);
+                }
+                d.l0 = lb.l0;
+                d.l0_fixed = true;
+                d.capacity = 2 * lb.l0;
+                if let Some(t) = d.tracks.last_mut() {
+                    t.size = d.capacity;
+                }
+                ScsiReply::good(0)
+            }
             op::WRITE_10 | op::WRITE_12 => self.write(cdb, data),
             op::RESERVE_TRACK => self.reserve(be32(cdb, 5)),
             op::SEND_CUE_SHEET => {
@@ -959,7 +1010,7 @@ impl SimDrive {
                 if !d.open_track().is_some_and(|t| t.recorded == 0 && t.start == 0) {
                     return illegal(0x2C, 0x00);
                 }
-                let free = d.open_track().map(|t| t.size).unwrap_or(0) as i32;
+                let free = (d.open_track().map(|t| t.size).unwrap_or(0) + d.overburn) as i32;
                 match crate::cue::CueSheet::parse(p) {
                     Ok(c) if c.span().1 <= free => {
                         self.sao_next = match (c.entries[0].form, &d.atip) {
@@ -1279,6 +1330,9 @@ impl SimDrive {
             if test {
                 self.test_off += n;
             } else {
+                if d.layers > 1 {
+                    d.l0_fixed = true;
+                }
                 if cd_seq && t.recorded == 0 {
                     t.audio = audio;
                     if let Some(i) = isrc {
