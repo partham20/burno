@@ -15,6 +15,8 @@ pub mod op {
     pub const READ_TRACK_INFO: u8 = 0x52;
     pub const MODE_SENSE_10: u8 = 0x5A;
     pub const GET_PERFORMANCE: u8 = 0xAC;
+    pub const FORMAT_UNIT: u8 = 0x04;
+    pub const BLANK: u8 = 0xA1;
     pub const READ_10: u8 = 0x28;
     pub const WRITE_10: u8 = 0x2A;
     pub const WRITE_12: u8 = 0xAA;
@@ -237,6 +239,31 @@ pub mod close {
 pub fn close_track_session(immed: bool, func: u8, number: u16) -> [u8; 10] {
     let n = number.to_be_bytes();
     [op::CLOSE_TRACK_SESSION, immed as u8, func & 7, 0, n[0], n[1], 0, 0, 0, 0]
+}
+
+/// BLANK types.
+pub mod blank {
+    /// Whole disc (slow).
+    pub const FULL: u8 = 0;
+    /// PMA, TOC and first track pregap only (quick).
+    pub const MINIMAL: u8 = 1;
+}
+
+/// BLANK with IMMED.
+pub fn blank(kind: u8) -> [u8; 12] {
+    [op::BLANK, 0x10 | (kind & 7), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+/// FORMAT UNIT with FmtData=1, Format Code 001b; the parameter list follows (see [`format_list`]).
+pub fn format_unit() -> [u8; 6] {
+    [op::FORMAT_UNIT, 0x11, 0, 0, 0, 0]
+}
+
+/// FORMAT UNIT parameter list: header (IMMED) + one format descriptor.
+pub fn format_list(blocks: u32, format_type: u8, subtype: u8, param: u32) -> [u8; 12] {
+    let b = blocks.to_be_bytes();
+    let p = param.to_be_bytes();
+    [0, 0x02, 0, 8, b[0], b[1], b[2], b[3], (format_type << 2) | (subtype & 3), p[1], p[2], p[3]]
 }
 
 /// SEND CUE SHEET with `len` bytes of cue entries.
