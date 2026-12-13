@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[lib]
+name = "burno_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "burno"
 path = "src/main.rs"

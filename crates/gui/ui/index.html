@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BurnO</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="disc"></span>BurnO</div>
+  <label>Drives
+    <select id="source">
+      <option value="native">Real drives</option>
+      <option value="mock">Simulated drives</option>
+      <option value="virtual">Virtual drives (image files)</option>
+    </select>
+  </label>
+  <input id="virt-specs" class="hidden" size="48" placeholder="dvd+r:C:\tmp\disc.img; image.iso">
+  <button id="refresh">Refresh</button>
+  <span class="grow"></span>
+  <button id="open-project">Open project</button>
+  <button id="save-project">Save project</button>
+</header>
+
+<main>
+  <aside>
+    <h3>Drives</h3>
+    <div id="drives" class="list"></div>
+    <div class="row">
+      <button data-quick="media">Disc info</button>
+      <button data-quick="info">Drive info</button>
+      <button data-quick="eject">Eject</button>
+      <button data-quick="load">Close tray</button>
+    </div>
+    <pre id="media" class="report"></pre>
+  </aside>
+
+  <section class="work">
+    <nav id="tabs">
+      <button data-tab="data" class="on">Data</button>
+      <button data-tab="audio">Audio CD</button>
+      <button data-tab="image">Image</button>
+      <button data-tab="copy">Copy</button>
+      <button data-tab="read">Read / Rip</button>
+      <button data-tab="scan">Scan</button>
+      <button data-tab="erase">Erase</button>
+      <button data-tab="tools">Tools</button>
+    </nav>
+
+    <div class="tab on" id="tab-data">
+      <div class="drop" data-drop="data">
+        <div id="data-list" class="list files"></div>
+        <p class="hint">Drop files and folders here</p>
+      </div>
+      <div class="row">
+        <button id="data-add-files">Add files</button>
+        <button id="data-add-folder">Add folder</button>
+        <button id="data-clear">Clear</button>
+      </div>
+      <div class="grid">
+        <label>Volume label <input id="data-label" maxlength="32"></label>
+        <label>File system
+          <select id="data-udf">
+            <option value="">ISO 9660 + Joliet</option>
+            <option value="1.02">+ UDF 1.02</option>
+            <option value="2.01">+ UDF 2.01</option>
+            <option value="2.50">+ UDF 2.50</option>
+            <option value="2.60">+ UDF 2.60</option>
+          </select>
+        </label>
+        <label>Video disc
+          <select id="data-video">
+            <option value="">No</option>
+            <option value="dvd">DVD-Video (VIDEO_TS)</option>
+            <option value="bd">BD-Video (BDMV)</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="data-multisession"> Leave disc open (multisession)</label>
+        <label class="check"><input type="checkbox" id="data-keep-folder"> Keep the folder itself at the root</label>
+        <label class="check"><input type="checkbox" id="data-no-joliet"> No Joliet names</label>
+      </div>
+      <details>
+        <summary>Bootable disc</summary>
+        <div class="grid">
+          <label>BIOS boot image (path on disc) <input id="data-boot" placeholder="isolinux/isolinux.bin"></label>
+          <label>UEFI boot image (path on disc) <input id="data-efi" placeholder="boot/efiboot.img"></label>
+        </div>
+      </details>
+    </div>
+
+    <div class="tab" id="tab-audio">
+      <div class="drop" data-drop="audio">
+        <div id="audio-list" class="list files"></div>
+        <p class="hint">Drop WAV, FLAC, MP3 or Ogg files here, one track each</p>
+      </div>
+      <div class="row">
+        <button id="audio-add">Add tracks</button>
+        <button id="audio-clear">Clear</button>
+      </div>
+      <div class="grid">
+        <label>Gap between tracks (s) <input id="audio-gap" type="number" min="0" max="10" step="0.5" value="2"></label>
+        <label class="check"><input type="checkbox" id="audio-cdtext"> CD-Text from tags</label>
+        <label>Album title <input id="audio-title"></label>
+        <label>Album artist <input id="audio-performer"></label>
+        <label>Catalog number (MCN) <input id="audio-mcn" maxlength="13"></label>
+      </div>
+    </div>
+
+    <div class="tab" id="tab-image">
+      <div class="drop" data-drop="image">
+        <p id="image-path" class="path">No image chosen</p>
+        <p class="hint">Drop an ISO, IMG, CUE, NRG, MDS or CCD file here</p>
+      </div>
+      <div class="row"><button id="image-browse">Choose image</button></div>
+    </div>
+
+    <div id="burn-settings" class="panel">
+      <div class="grid">
+        <label>Write speed <select id="burn-speed"><option value="">Maximum</option></select></label>
+        <label class="check"><input type="checkbox" id="burn-verify" checked> Verify after burning</label>
+        <label class="check"><input type="checkbox" id="burn-test"> Simulate (laser off)</label>
+        <label class="check"><input type="checkbox" id="burn-tao"> Track-at-once / incremental</label>
+      </div>
+      <details>
+        <summary>Advanced</summary>
+        <div class="grid">
+          <label class="check"><input type="checkbox" id="burn-no-opc"> Skip power calibration</label>
+          <label class="check"><input type="checkbox" id="burn-no-bufe"> No underrun protection</label>
+          <label class="check"><input type="checkbox" id="burn-overburn"> Overburn (CD)</label>
+          <label>DVD+R DL layer break (blocks) <input id="burn-layer" type="number" min="0" step="16"></label>
+        </div>
+      </details>
+      <p class="cmd" id="burn-cmd"></p>
+      <div class="row"><button class="primary" id="burn-go">Burn</button></div>
+    </div>
+
+    <div class="tab" id="tab-copy">
+      <div class="grid">
+        <label>From <select id="copy-from" class="drive-select"></select></label>
+        <label>To <select id="copy-to" class="drive-select"></select></label>
+        <label>Write speed <input id="copy-speed" type="number" min="1" step="1" placeholder="max"></label>
+        <label>Keep the image at <input id="copy-keep" placeholder="(temporary)"></label>
+      </div>
+      <div class="row"><button class="primary" id="copy-go">Copy disc</button></div>
+    </div>
+
+    <div class="tab" id="tab-read">
+      <h4>Data disc to ISO</h4>
+      <div class="grid">
+        <label>Save as <input id="read-out"></label>
+        <label class="check"><input type="checkbox" id="read-skip"> Zero-fill unreadable blocks</label>
+      </div>
+      <div class="row"><button id="read-browse">Choose file</button><button class="primary" id="read-go">Read</button></div>
+      <h4>CD image (BIN/CUE, CCD, MDS, NRG)</h4>
+      <div class="grid">
+        <label>Save as <input id="dump-out" placeholder="disc.cue"></label>
+        <label class="check"><input type="checkbox" id="dump-sub"> Raw sub-channel</label>
+      </div>
+      <div class="row"><button id="dump-browse">Choose file</button><button class="primary" id="dump-go">Dump</button></div>
+      <h4>Audio CD to files</h4>
+      <div class="grid">
+        <label>Folder <input id="rip-dir"></label>
+        <label>Format <select id="rip-format"><option>flac</option><option>wav</option></select></label>
+        <label>Tracks <input id="rip-tracks" placeholder="all, or 1,3,5"></label>
+        <label>Read offset <input id="rip-offset" value="auto"></label>
+        <label class="check"><input type="checkbox" id="rip-ar" checked> Check AccurateRip</label>
+      </div>
+      <div class="row"><button id="rip-browse">Choose folder</button><button class="primary" id="rip-go">Rip</button></div>
+    </div>
+
+    <div class="tab" id="tab-scan">
+      <div class="grid">
+        <label>Read speed <input id="scan-speed" type="number" min="1" step="1" placeholder="max"></label>
+        <label class="check"><input type="checkbox" id="scan-noc2"> No C2 pointers (CD)</label>
+      </div>
+      <div class="row"><button class="primary" id="scan-go">Scan disc</button></div>
+      <canvas id="scan-chart" width="900" height="300"></canvas>
+      <p class="legend"><span class="sw speed"></span>read speed (x) <span class="sw c2"></span>C2 sectors per second <span class="sw bad"></span>unreadable</p>
+      <pre id="scan-summary" class="report"></pre>
+    </div>
+
+    <div class="tab" id="tab-erase">
+      <p>Erase a CD-RW or DVD-RW, or format a DVD+RW, DVD-RAM or BD-RE. Everything on the disc is lost.</p>
+      <label class="check"><input type="checkbox" id="erase-full"> Full (slow)</label>
+      <div class="row"><button class="danger" id="erase-go">Erase</button><button class="danger" id="format-go">Format</button></div>
+    </div>
+
+    <div class="tab" id="tab-tools">
+      <h4>Verify disc against an image</h4>
+      <div class="row"><input id="verify-image" size="50"><button id="verify-browse">Choose</button><button id="verify-go">Verify</button></div>
+      <h4>Checksums</h4>
+      <div class="row"><button id="hash-disc">Hash the disc</button><button id="hash-file">Hash a file…</button></div>
+      <h4>Convert a CD image</h4>
+      <div class="row"><input id="conv-in" size="30" placeholder="input"><button id="conv-in-browse">…</button>
+        <input id="conv-out" size="30" placeholder="output (.cue .ccd .mds .nrg .iso)"><button id="conv-out-browse">…</button><button id="conv-go">Convert</button></div>
+      <h4>Make an ISO from the Data project</h4>
+      <div class="row"><button id="mkiso-go">Save as ISO…</button></div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div id="queue" class="list"></div>
+  <div class="log-head"><span>Log</span><button id="clear-done">Clear finished</button><button id="clear-log">Clear log</button></div>
+  <pre id="log"></pre>
+</footer>
+<script src="app.js"></script>
+</body>
+</html>

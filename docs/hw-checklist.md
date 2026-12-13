@@ -181,3 +181,16 @@ medium (type + MID if known), Windows version, admin or not, and attach the `--t
 | 5 | DVD with a known bad area | unreadable LBAs listed; `burno read --skip-errors` zero-fills the same LBAs | ☐ |
 | 6 | `--speed 8` on CD and DVD | max speed in the result about 8x; drive back to max afterwards | ☐ |
 | 7 | Ctrl+C during a scan | stops within a second; drive usable | ☐ |
+
+## M14 — Desktop app
+| # | Test | Expected | Result |
+|---|---|---|---|
+| 1 | Start `burno-gui.exe` on Windows 10 and 11 | window opens; real drives listed with the loaded disc | ☐ |
+| 2 | Data tab: drag a folder from Explorer, Burn on DVD±R | job runs with progress, speed and buffer; verify OK; disc readable in Explorer | ☐ |
+| 3 | Tick two drives, burn the same project | both burn in parallel; both verify OK | ☐ |
+| 4 | Audio tab: 3 FLAC files, CD-Text on, burn CD-R | plays in a CD player; titles shown | ☐ |
+| 5 | Image tab: burn a .cue with audio tracks | same as `burno burn x.cue` | ☐ |
+| 6 | Cancel during a burn | job stops, disc left as the CLI leaves it, drive usable | ☐ |
+| 7 | Save project, close, drop the .burno file on the window | same files and settings come back | ☐ |
+| 8 | Scan tab on a scratched CD | chart shows C2 where ODC/QPxTool shows C2 | ☐ |
+| 9 | Erase a CD-RW / format a BD-RE from the app | confirmation, then the disc is blank / formatted | ☐ |
