@@ -54,6 +54,9 @@ pub struct IsoOptions {
     pub udf: Option<UdfRev>,
     /// Absolute sector where this session starts (multisession); all addresses are offset by it.
     pub start_lba: u32,
+    /// Files (paths with `/`) whose data is placed first, contiguously, in this order (DVD-Video,
+    /// BD-Video); every other file follows.
+    pub data_order: Vec<String>,
 }
 
 impl Default for IsoOptions {
@@ -67,6 +70,7 @@ impl Default for IsoOptions {
             publisher: String::new(),
             udf: None,
             start_lba: 0,
+            data_order: Vec::new(),
         }
     }
 }
@@ -95,9 +99,13 @@ pub struct IsoImage {
     /// Absolute sector the image must be written at (session start; 0 for a new disc).
     pub start_lba: u32,
     pub has_udf: bool,
+    /// UDF revision of the bridge, if any.
+    pub udf: Option<UdfRev>,
     pub files: usize,
     pub dirs: usize,
     pub volume_id: String,
+    /// Every file written in this session: (path, absolute first sector, size), in data order.
+    pub layout: Vec<(String, u32, u64)>,
 }
 
 impl IsoImage {
@@ -636,11 +644,11 @@ pub fn build(root: &Dir, opts: &IsoOptions) -> io::Result<IsoImage> {
     }
     let base = opts.start_lba;
     let has_existing = files.iter().any(|f| matches!(f.entry.content, Content::Existing(_)));
-    if opts.udf.is_some() {
+    if let Some(rev) = opts.udf {
         if base != 0 || has_existing {
             return Err(bad("UDF cannot be added to a multisession disc (needs a VAT); use ISO 9660 + Joliet"));
         }
-        if let Some(f) = files.iter().find(|f| udf::too_many_extents(f.entry.size)) {
+        if let Some(f) = files.iter().find(|f| udf::too_many_extents(f.entry.size, rev)) {
             return Err(bad(format!("{}: too large for one UDF file entry", f.path)));
         }
     }
@@ -667,7 +675,7 @@ pub fn build(root: &Dir, opts: &IsoOptions) -> io::Result<IsoImage> {
     let vrs_at = opts.udf.map(|_| next(3));
     // UDF: VDS/LVID/AVDP at fixed places, partition from PART_START.
     let udf_dirs: Vec<udf::UDir>;
-    let udf_plan = if opts.udf.is_some() {
+    let udf_plan = if let Some(rev) = opts.udf {
         udf_dirs = dirs
             .iter()
             .map(|d| udf::UDir {
@@ -683,7 +691,7 @@ pub fn build(root: &Dir, opts: &IsoOptions) -> io::Result<IsoImage> {
                     .collect(),
             })
             .collect();
-        let p = udf::plan(&udf_dirs, files.len(), base);
+        let p = udf::plan(&udf_dirs, files.len(), base, rev);
         lba = p.end;
         Some(p)
     } else {
@@ -707,7 +715,25 @@ pub fn build(root: &Dir, opts: &IsoOptions) -> io::Result<IsoImage> {
         }
     }
     let meta_end = lba;
-    for f in &mut files {
+    // Data order: `opts.data_order` first, then the rest in tree order.
+    let mut order: Vec<usize> = Vec::with_capacity(files.len());
+    {
+        let mut taken = vec![false; files.len()];
+        for want in &opts.data_order {
+            let w = want.trim_start_matches('/');
+            let i = files
+                .iter()
+                .position(|f| f.path == w)
+                .ok_or_else(|| bad(format!("{want}: not in the file list (data order)")))?;
+            if !taken[i] {
+                taken[i] = true;
+                order.push(i);
+            }
+        }
+        order.extend((0..files.len()).filter(|&i| !taken[i]));
+    }
+    for &i in &order {
+        let f = &mut files[i];
         if let Content::Existing(x) = &f.entry.content {
             f.lba = x.first().map_or(0, |e| e.0);
             continue;
@@ -778,13 +804,16 @@ pub fn build(root: &Dir, opts: &IsoOptions) -> io::Result<IsoImage> {
 
     let mut segs = vec![Seg::Bytes(Arc::new(meta))];
     let info_table = boot.and_then(|b| b.bios.as_ref()).is_some_and(|b| b.info_table);
-    for (i, f) in files.iter().enumerate() {
+    let mut layout = Vec::with_capacity(files.len());
+    for &i in &order {
+        let f = &files[i];
         if matches!(f.entry.content, Content::Existing(_)) {
             if Some(i) == bios_file && info_table {
                 return Err(bad("boot info table cannot be patched into a file from an earlier session"));
             }
             continue;
         }
+        layout.push((f.path.clone(), f.lba, f.entry.size));
         let padded = sectors(f.entry.size) as u64 * SECTOR as u64;
         if info_table && Some(i) == bios_file {
             if f.entry.size > MAX_PATCHED_BOOT {
@@ -809,9 +838,11 @@ pub fn build(root: &Dir, opts: &IsoOptions) -> io::Result<IsoImage> {
         sectors: end - base,
         start_lba: base,
         has_udf: opts.udf.is_some(),
+        udf: opts.udf,
         files: files.len(),
         dirs: dirs.len(),
         volume_id: d_chars(&opts.volume_id, 32),
+        layout,
     })
 }
 

@@ -161,13 +161,13 @@ fn multi_extent_over_4gib() {
 }
 
 #[test]
-fn udf_bridge_both_revisions() {
+fn udf_bridge_all_revisions() {
     use burno_fs::reader::{udf_open, udf_walk};
     use burno_fs::UdfRev;
     let mut root = sample();
     root.add_bytes("Ünïcode ñame €.txt", b"utf".to_vec()).unwrap();
     root.add_bytes(&format!("{}.txt", "L".repeat(200)), b"long".to_vec()).unwrap();
-    for rev in [UdfRev::V102, UdfRev::V201] {
+    for rev in [UdfRev::V102, UdfRev::V201, UdfRev::V250, UdfRev::V260] {
         let o = IsoOptions { udf: Some(rev), ..opts() };
         let (v, img) = image(&root, &o);
         let mut c = Cursor::new(&v);
@@ -177,7 +177,27 @@ fn udf_bridge_both_revisions() {
         // UDF side.
         let u = udf_open(&mut c, 0).unwrap();
         assert_eq!(u.label, "Test Disc");
-        assert_eq!(u.revision, if rev == UdfRev::V102 { 0x0102 } else { 0x0201 });
+        assert_eq!(u.revision, rev.bcd());
+        if let Some(md) = &u.metadata {
+            // Metadata File extent aligned to 32 sectors, the mirror right after it, same bytes.
+            assert!(rev.metadata());
+            assert_eq!(md.len(), 1);
+            let (at, n) = md[0];
+            assert_eq!((at % 32, n % 32), (0, 0));
+            let main = &v[at as usize * 2048..(at + n) as usize * 2048];
+            let mirror = &v[(at + n) as usize * 2048..(at + 2 * n) as usize * 2048];
+            assert_eq!(main, mirror);
+        } else {
+            assert!(!rev.metadata());
+        }
+        if std::env::var_os("BURNO_UDFINFO").is_some() {
+            let p = std::env::temp_dir().join(format!("burno-udf-{:x}.iso", rev.bcd()));
+            std::fs::write(&p, &v).unwrap();
+            let o = std::process::Command::new("udfinfo").arg(&p).output().unwrap();
+            let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+            assert!(o.status.success() && !text.contains("Error") && !text.contains("Warning"), "{text}");
+            assert!(text.contains(&format!("udfrev={:x}.{:02x}", rev.bcd() >> 8, rev.bcd() & 0xFF)), "{text}");
+        }
         assert_eq!(u.partition_start + u.partition_len, img.sectors - 1);
         // Final anchor in the last sector.
         let last = &v[v.len() - 2048..];

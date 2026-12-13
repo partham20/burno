@@ -1,12 +1,16 @@
-//! UDF 1.02 / 2.01 bridge (ECMA-167 + OSTA UDF) written alongside ISO 9660 in the same image.
+//! UDF 1.02 / 2.01 / 2.50 / 2.60 bridge (ECMA-167 + OSTA UDF) written alongside ISO 9660 in the same image.
 //!
 //! Fixed layout used by the builder (absolute sectors, relative to the session start):
 //! VRS right after the ISO terminator (BEA01, NSR02/NSR03, TEA01) · main VDS 32–37 · reserve VDS
 //! 48–53 · LVID 64 + TD 65 · AVDP 256 · partition from 257 to the sector before the final AVDP,
 //! which is the image's last sector. Partition block 0 is the File Set Descriptor, block 1 its
 //! terminator, then for each folder a File Entry plus its FID data, then one File Entry per file.
-//! File data is shared with the ISO 9660 extents. Only plain File Entries (no EFE, no streams) are
-//! written, which both revisions allow; UDF 2.50/2.60 (metadata partition) are not written here.
+//! File data is shared with the ISO 9660 extents. UDF 1.02/2.01 use plain File Entries.
+//!
+//! UDF 2.50/2.60 (BD): the same layout, but the FSD, folders and file entries live in a
+//! metadata partition (type 2 map over partition 0) whose content is stored twice (Metadata
+//! File + Metadata Mirror File, both aligned to 32 sectors); entries are Extended File Entries
+//! and file data is addressed with long_ads into partition 0. No metadata bitmap (read-only).
 
 use crate::time::DateTime;
 
@@ -19,12 +23,19 @@ const VDS_LEN: u32 = 6;
 /// Largest short_ad extent: multiple of 2048 below 2^30.
 pub const MAX_AD: u64 = 0x3FFF_F800;
 const FE_HDR: usize = 176;
+const EFE_HDR: usize = 216;
+/// Metadata partition allocation and alignment unit (32 blocks = one BD ECC cluster).
+pub const META_ALIGN: u32 = 32;
 const SECTOR: usize = 2048;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UdfRev {
     V102,
     V201,
+    /// Metadata partition (BD-ROM / BD-Video).
+    V250,
+    /// As 2.50, for pseudo-overwrite BD-R; written the same way for a closed disc.
+    V260,
 }
 
 impl UdfRev {
@@ -32,25 +43,33 @@ impl UdfRev {
         match s.trim_start_matches('v') {
             "1.02" | "102" => Some(UdfRev::V102),
             "2.01" | "201" => Some(UdfRev::V201),
+            "2.50" | "250" => Some(UdfRev::V250),
+            "2.60" | "260" => Some(UdfRev::V260),
             _ => None,
         }
     }
-    fn bcd(self) -> u16 {
+    pub fn bcd(self) -> u16 {
         match self {
             UdfRev::V102 => 0x0102,
             UdfRev::V201 => 0x0201,
+            UdfRev::V250 => 0x0250,
+            UdfRev::V260 => 0x0260,
         }
+    }
+    /// Written with a metadata partition (and Extended File Entries).
+    pub fn metadata(self) -> bool {
+        matches!(self, UdfRev::V250 | UdfRev::V260)
     }
     fn desc_ver(self) -> u16 {
         match self {
             UdfRev::V102 => 2,
-            UdfRev::V201 => 3,
+            _ => 3,
         }
     }
     fn nsr(self) -> &'static [u8; 5] {
         match self {
             UdfRev::V102 => b"NSR02",
-            UdfRev::V201 => b"NSR03",
+            _ => b"NSR03",
         }
     }
 }
@@ -169,10 +188,11 @@ pub fn timestamp(t: &DateTime) -> [u8; 12] {
     b
 }
 
-fn long_ad(len: u32, block: u32, uid: Option<u64>) -> [u8; 16] {
+fn long_ad(len: u32, block: u32, part: u16, uid: Option<u64>) -> [u8; 16] {
     let mut a = [0u8; 16];
     a[0..4].copy_from_slice(&len.to_le_bytes());
     a[4..8].copy_from_slice(&block.to_le_bytes());
+    a[8..10].copy_from_slice(&part.to_le_bytes());
     if let Some(u) = uid {
         a[12..16].copy_from_slice(&(u as u32).to_le_bytes()); // UDF 2.00 2.3.10.1: UDF unique id
     }
@@ -211,8 +231,17 @@ pub struct Plan {
     pub dir_fe: Vec<u32>,
     pub dir_data: Vec<(u32, u32)>,
     pub file_fe: Vec<u32>,
+    /// UDF 2.50/2.60 metadata partition.
+    pub meta: Option<Meta>,
     /// First absolute sector after the UDF metadata.
     pub end: u32,
+}
+
+/// Where the metadata partition's content (main copy and mirror) sits, in absolute sectors.
+pub struct Meta {
+    pub start: u32,
+    pub blocks: u32,
+    pub mirror: u32,
 }
 
 fn fid_len(name: &str) -> usize {
@@ -224,8 +253,15 @@ fn dir_bytes(d: &UDir) -> u32 {
 }
 
 /// Allocate UDF metadata starting at absolute `base + PART_START + 2`.
-pub fn plan(dirs: &[UDir], files: usize, base: u32) -> Plan {
-    let mut lba = base + PART_START + 2;
+///
+/// UDF 2.50/2.60: physical partition blocks 0 and 1 hold the Metadata File and Metadata Mirror
+/// File entries; the metadata (FSD, folders, file entries) is laid out from the next sector that
+/// is a multiple of [`META_ALIGN`] and copied once more right after it for the mirror. Both
+/// copies are a whole number of allocation units long.
+pub fn plan(dirs: &[UDir], files: usize, base: u32, rev: UdfRev) -> Plan {
+    let pstart = base + PART_START;
+    let meta_start = if rev.metadata() { (pstart + 2).div_ceil(META_ALIGN) * META_ALIGN } else { pstart };
+    let mut lba = meta_start + 2;
     let mut dir_fe = Vec::with_capacity(dirs.len());
     let mut dir_data = Vec::with_capacity(dirs.len());
     for d in dirs {
@@ -237,11 +273,19 @@ pub fn plan(dirs: &[UDir], files: usize, base: u32) -> Plan {
     }
     let file_fe: Vec<u32> = (0..files as u32).map(|i| lba + i).collect();
     lba += files as u32;
-    Plan { dir_fe, dir_data, file_fe, end: lba }
+    let meta = rev.metadata().then(|| {
+        let blocks = (lba - meta_start).div_ceil(META_ALIGN) * META_ALIGN;
+        lba = meta_start + 2 * blocks;
+        Meta { start: meta_start, blocks, mirror: meta_start + blocks }
+    });
+    Plan { dir_fe, dir_data, file_fe, meta, end: lba }
 }
 
-pub fn too_many_extents(size: u64) -> bool {
-    size.div_ceil(MAX_AD) as usize * 8 > SECTOR - FE_HDR
+/// Bytes a File Entry needs for its allocation descriptors (data of `size` bytes, one extent
+/// per [`MAX_AD`]).
+pub fn too_many_extents(size: u64, rev: UdfRev) -> bool {
+    let (hdr, ad) = if rev.metadata() { (EFE_HDR, 16) } else { (FE_HDR, 8) };
+    size.div_ceil(MAX_AD) as usize * ad > SECTOR - hdr
 }
 
 pub struct Volume<'a> {
@@ -260,8 +304,20 @@ pub fn generate(v: &Volume, dirs: &[UDir], files: &[UFile], p: &Plan) -> Vec<(u3
     let ver = rev.desc_ver();
     let pstart = v.base + PART_START;
     let plen = v.last - pstart;
-    let rel = |abs: u32| abs - pstart;
+    // Physical partition (0) block of an absolute sector.
+    let prel = |abs: u32| abs - pstart;
+    // Block in the partition that holds the metadata: the metadata partition (1) for UDF 2.50+.
+    let mstart = p.meta.as_ref().map_or(pstart, |m| m.start);
+    let mrel = |abs: u32| abs - mstart;
+    let mpart: u16 = if p.meta.is_some() { 1 } else { 0 };
     let mut out = Vec::new();
+    // Metadata sectors go to the main copy and, for UDF 2.50+, to the mirror as well.
+    let emit = |out: &mut Vec<(u32, Vec<u8>)>, abs: u32, b: Vec<u8>| {
+        if let Some(m) = &p.meta {
+            out.push((abs - m.start + m.mirror, b.clone()));
+        }
+        out.push((abs, b));
+    };
 
     // Unique IDs: root 0, others from 16 (UDF 3.2.1.1).
     let mut uid = 16u64;
@@ -284,6 +340,27 @@ pub fn generate(v: &Volume, dirs: &[UDir], files: &[UFile], p: &Plan) -> Vec<(u3
         let t = v.now;
         t.hour as u32 * 3600 + t.min as u32 * 60 + t.sec as u32
     });
+    let maps: Vec<u8> = match &p.meta {
+        None => vec![1, 6, 1, 0, 0, 0],
+        Some(m) => {
+            let mut b = vec![0u8; 70];
+            b[0..6].copy_from_slice(&[1, 6, 1, 0, 0, 0]);
+            let t = &mut b[6..];
+            t[0] = 2;
+            t[1] = 64;
+            t[4..36].copy_from_slice(&udf_id(b"*UDF Metadata Partition", rev));
+            put16(t, 36, 1); // volume sequence number
+            put16(t, 38, 0); // partition number
+            put32(t, 40, 0); // Metadata File entry: physical block 0
+            put32(t, 44, 1); // Metadata Mirror File entry: physical block 1
+            put32(t, 48, u32::MAX); // no Metadata Bitmap File (read-only)
+            put32(t, 52, META_ALIGN); // allocation unit
+            put16(t, 56, META_ALIGN as u16); // alignment unit
+            t[58] = 1; // duplicate metadata: the mirror is a separate copy
+            debug_assert!(m.blocks % META_ALIGN == 0);
+            b
+        }
+    };
     for start in [MAIN_VDS, RESERVE_VDS] {
         let at = v.base + start;
         let mut pvd = vec![0u8; 512];
@@ -323,19 +400,19 @@ pub fn generate(v: &Volume, dirs: &[UDir], files: &[UFile], p: &Plan) -> Vec<(u3
         pd[196..228].copy_from_slice(&impl_id());
         tag(&mut pd, 5, ver, at + 2);
 
-        let mut lvd = vec![0u8; 446];
+        let mut lvd = vec![0u8; 440 + maps.len()];
         put32(&mut lvd, 16, 4);
         lvd[20..84].copy_from_slice(&charspec());
         lvd[84..212].copy_from_slice(&dstring(v.label, 128));
         put32(&mut lvd, 212, SECTOR as u32);
         lvd[216..248].copy_from_slice(&domain_id(rev));
-        lvd[248..264].copy_from_slice(&long_ad(SECTOR as u32, 0, None));
-        put32(&mut lvd, 264, 6);
-        put32(&mut lvd, 268, 1);
+        lvd[248..264].copy_from_slice(&long_ad(SECTOR as u32, 0, mpart, None));
+        put32(&mut lvd, 264, maps.len() as u32);
+        put32(&mut lvd, 268, if p.meta.is_some() { 2 } else { 1 });
         lvd[272..304].copy_from_slice(&impl_id());
         put32(&mut lvd, 432, 2 * SECTOR as u32);
         put32(&mut lvd, 436, v.base + LVID);
-        lvd[440..446].copy_from_slice(&[1, 6, 1, 0, 0, 0]);
+        lvd[440..].copy_from_slice(&maps);
         tag(&mut lvd, 6, ver, at + 3);
 
         let mut usd = vec![0u8; 24];
@@ -349,21 +426,28 @@ pub fn generate(v: &Volume, dirs: &[UDir], files: &[UFile], p: &Plan) -> Vec<(u3
         }
     }
 
-    // Logical Volume Integrity Descriptor (closed) + terminator.
-    let mut lvid = vec![0u8; 134];
+    // Logical Volume Integrity Descriptor (closed) + terminator. One free space / size entry per
+    // partition map; the metadata partition's are 0xFFFFFFFF (UDF 2.50 2.2.6.2).
+    let nparts = if p.meta.is_some() { 2 } else { 1 };
+    let iu = 80 + 8 * nparts;
+    let mut lvid = vec![0u8; iu + 46];
     lvid[16..28].copy_from_slice(&timestamp(&v.now));
     put32(&mut lvid, 28, 1);
     put64(&mut lvid, 40, uid);
-    put32(&mut lvid, 72, 1);
+    put32(&mut lvid, 72, nparts as u32);
     put32(&mut lvid, 76, 46);
     put32(&mut lvid, 80, 0);
-    put32(&mut lvid, 84, plen);
-    lvid[88..120].copy_from_slice(&impl_id());
-    put32(&mut lvid, 120, files.len() as u32);
-    put32(&mut lvid, 124, dirs.len() as u32 - 1);
-    put16(&mut lvid, 128, rev.bcd());
-    put16(&mut lvid, 130, rev.bcd());
-    put16(&mut lvid, 132, rev.bcd());
+    put32(&mut lvid, 80 + 4 * nparts, plen);
+    if nparts == 2 {
+        put32(&mut lvid, 84, u32::MAX);
+        put32(&mut lvid, 92, u32::MAX);
+    }
+    lvid[iu..iu + 32].copy_from_slice(&impl_id());
+    put32(&mut lvid, iu + 32, files.len() as u32);
+    put32(&mut lvid, iu + 36, dirs.len() as u32 - 1);
+    put16(&mut lvid, iu + 40, rev.bcd());
+    put16(&mut lvid, iu + 42, rev.bcd());
+    put16(&mut lvid, iu + 44, rev.bcd());
     tag(&mut lvid, 9, ver, v.base + LVID);
     out.push((v.base + LVID, lvid));
     let mut td = vec![0u8; 512];
@@ -383,7 +467,29 @@ pub fn generate(v: &Volume, dirs: &[UDir], files: &[UFile], p: &Plan) -> Vec<(u3
     out.push((v.base + AVDP_LBA, avdp(v.base + AVDP_LBA)));
     out.push((v.last, avdp(v.last)));
 
+    let efe = rev.metadata();
+    // Metadata File and Metadata Mirror File (physical blocks 0 and 1).
+    if let Some(m) = &p.meta {
+        let len = m.blocks as u64 * SECTOR as u64;
+        for (block, ftype, at) in [(0u32, 250u8, m.start), (1, 251, m.mirror)] {
+            let fe = file_entry(&Fe {
+                ver,
+                efe,
+                ftype,
+                links: 1,
+                size: len,
+                ads: &[(prel(at), len)],
+                long_part: None,
+                uid: 0,
+                t: &v.now,
+                location: block,
+            });
+            out.push((pstart + block, fe));
+        }
+    }
+
     // File Set Descriptor + terminator.
+    let fsd_at = mstart;
     let mut fsd = vec![0u8; 512];
     fsd[16..28].copy_from_slice(&timestamp(&v.now));
     put16(&mut fsd, 28, 3);
@@ -394,13 +500,13 @@ pub fn generate(v: &Volume, dirs: &[UDir], files: &[UFile], p: &Plan) -> Vec<(u3
     fsd[112..240].copy_from_slice(&dstring(v.label, 128));
     fsd[240..304].copy_from_slice(&charspec());
     fsd[304..336].copy_from_slice(&dstring(v.label, 32));
-    fsd[400..416].copy_from_slice(&long_ad(SECTOR as u32, rel(p.dir_fe[0]), None));
+    fsd[400..416].copy_from_slice(&long_ad(SECTOR as u32, mrel(p.dir_fe[0]), mpart, None));
     fsd[416..448].copy_from_slice(&domain_id(rev));
-    tag(&mut fsd, 256, ver, 0);
-    out.push((pstart, fsd));
+    tag(&mut fsd, 256, ver, mrel(fsd_at));
+    emit(&mut out, fsd_at, fsd);
     let mut td = vec![0u8; 512];
-    tag(&mut td, 8, ver, 1);
-    out.push((pstart + 1, td));
+    tag(&mut td, 8, ver, mrel(fsd_at + 1));
+    emit(&mut out, fsd_at + 1, td);
 
     // Folders: File Entry + FIDs.
     for (id, d) in dirs.iter().enumerate() {
@@ -413,88 +519,132 @@ pub fn generate(v: &Volume, dirs: &[UDir], files: &[UFile], p: &Plan) -> Vec<(u3
             put16(&mut f, 16, 1);
             f[18] = chars;
             f[19] = ident.len() as u8;
-            f[20..36].copy_from_slice(&long_ad(SECTOR as u32, icb_block, Some(icb_uid)));
+            f[20..36].copy_from_slice(&long_ad(SECTOR as u32, icb_block, mpart, Some(icb_uid)));
             f[38..38 + ident.len()].copy_from_slice(&ident);
-            let block = rel(data_lba) + (fids.len() / SECTOR) as u32;
+            let block = mrel(data_lba) + (fids.len() / SECTOR) as u32;
             tag(&mut f, 257, ver, block);
             fids.extend_from_slice(&f);
         };
         let parent = d.parent;
-        fid(&mut fids, 0x0A, rel(p.dir_fe[parent]), dir_uid[parent], "");
+        fid(&mut fids, 0x0A, mrel(p.dir_fe[parent]), dir_uid[parent], "");
         let mut subdirs = 0u16;
         for (name, is_dir, idx) in &d.children {
             if *is_dir {
                 subdirs += 1;
-                fid(&mut fids, 0x02, rel(p.dir_fe[*idx]), dir_uid[*idx], name);
+                fid(&mut fids, 0x02, mrel(p.dir_fe[*idx]), dir_uid[*idx], name);
             } else {
-                fid(&mut fids, 0x00, rel(p.file_fe[*idx]), file_uid[*idx], name);
+                fid(&mut fids, 0x00, mrel(p.file_fe[*idx]), file_uid[*idx], name);
             }
         }
         debug_assert_eq!(fids.len() as u32, data_len);
-        let fe = file_entry(
+        let fe = file_entry(&Fe {
             ver,
-            4,
-            1 + subdirs,
-            fids.len() as u64,
-            &[(rel(data_lba), fids.len() as u64)],
-            dir_uid[id],
-            &d.mtime,
-            rel(p.dir_fe[id]),
-        );
-        out.push((p.dir_fe[id], fe));
-        out.push((data_lba, fids));
+            efe,
+            ftype: 4,
+            links: 1 + subdirs,
+            size: fids.len() as u64,
+            ads: &[(mrel(data_lba), fids.len() as u64)],
+            long_part: None,
+            uid: dir_uid[id],
+            t: &d.mtime,
+            location: mrel(p.dir_fe[id]),
+        });
+        emit(&mut out, p.dir_fe[id], fe);
+        // Pad the FID run to whole sectors so the mirror copy is a plain sector copy.
+        fids.resize(fids.len().div_ceil(SECTOR).max(1) * SECTOR, 0);
+        emit(&mut out, data_lba, fids);
     }
 
-    // Files.
+    // Files. Their data lives in the physical partition; with a metadata partition the File
+    // Entries point there with long_ads (partition 0).
     for (i, f) in files.iter().enumerate() {
         let mut ads = Vec::new();
         let mut off = 0u64;
         while off < f.size {
             let n = (f.size - off).min(MAX_AD);
-            ads.push((rel(f.lba) + (off / SECTOR as u64) as u32, n));
+            ads.push((prel(f.lba) + (off / SECTOR as u64) as u32, n));
             off += n;
         }
-        out.push((p.file_fe[i], file_entry(ver, 5, 1, f.size, &ads, file_uid[i], &f.mtime, rel(p.file_fe[i]))));
+        let fe = file_entry(&Fe {
+            ver,
+            efe,
+            ftype: 5,
+            links: 1,
+            size: f.size,
+            ads: &ads,
+            long_part: p.meta.as_ref().map(|_| 0),
+            uid: file_uid[i],
+            t: &f.mtime,
+            location: mrel(p.file_fe[i]),
+        });
+        emit(&mut out, p.file_fe[i], fe);
     }
     out
 }
 
-#[allow(clippy::too_many_arguments)]
-fn file_entry(
+struct Fe<'a> {
     ver: u16,
+    /// Extended File Entry (ECMA-167 4/14.17), used for UDF 2.50+.
+    efe: bool,
     ftype: u8,
     links: u16,
     size: u64,
-    ads: &[(u32, u64)],
+    /// (block, length); blocks are in the FE's own partition unless `long_part` is set.
+    ads: &'a [(u32, u64)],
+    /// Write long_ads to this partition instead of short_ads.
+    long_part: Option<u16>,
     uid: u64,
-    t: &DateTime,
+    t: &'a DateTime,
     location: u32,
-) -> Vec<u8> {
-    let mut fe = vec![0u8; FE_HDR + ads.len() * 8];
+}
+
+fn file_entry(e: &Fe) -> Vec<u8> {
+    let hdr = if e.efe { EFE_HDR } else { FE_HDR };
+    let ad = if e.long_part.is_some() { 16 } else { 8 };
+    let mut fe = vec![0u8; hdr + e.ads.len() * ad];
     // ICB tag
     put16(&mut fe, 20, 4); // strategy 4
     put16(&mut fe, 24, 1); // max entries
-    fe[27] = ftype;
-    put16(&mut fe, 34, 0); // short_ad
+    fe[27] = e.ftype;
+    put16(&mut fe, 34, if e.long_part.is_some() { 1 } else { 0 });
     put32(&mut fe, 36, u32::MAX); // uid
     put32(&mut fe, 40, u32::MAX); // gid
     put32(&mut fe, 44, 0x14A5); // r-x for owner, group, other
-    put16(&mut fe, 48, links);
-    put64(&mut fe, 56, size);
-    put64(&mut fe, 64, size.div_ceil(SECTOR as u64));
-    let ts = timestamp(t);
-    fe[72..84].copy_from_slice(&ts);
-    fe[84..96].copy_from_slice(&ts);
-    fe[96..108].copy_from_slice(&ts);
-    put32(&mut fe, 108, 1);
-    fe[128..160].copy_from_slice(&impl_id());
-    put64(&mut fe, 160, uid);
-    put32(&mut fe, 172, (ads.len() * 8) as u32);
-    for (k, (pos, len)) in ads.iter().enumerate() {
-        put32(&mut fe, FE_HDR + k * 8, *len as u32);
-        put32(&mut fe, FE_HDR + k * 8 + 4, *pos);
+    put16(&mut fe, 48, e.links);
+    put64(&mut fe, 56, e.size);
+    let blocks = e.size.div_ceil(SECTOR as u64);
+    let ts = timestamp(e.t);
+    if e.efe {
+        put64(&mut fe, 64, e.size); // object size
+        put64(&mut fe, 72, blocks);
+        for at in [80, 92, 104, 116] {
+            fe[at..at + 12].copy_from_slice(&ts);
+        }
+        put32(&mut fe, 128, 1);
+        fe[168..200].copy_from_slice(&impl_id());
+        put64(&mut fe, 200, e.uid);
+        put32(&mut fe, 212, (e.ads.len() * ad) as u32);
+    } else {
+        put64(&mut fe, 64, blocks);
+        fe[72..84].copy_from_slice(&ts);
+        fe[84..96].copy_from_slice(&ts);
+        fe[96..108].copy_from_slice(&ts);
+        put32(&mut fe, 108, 1);
+        fe[128..160].copy_from_slice(&impl_id());
+        put64(&mut fe, 160, e.uid);
+        put32(&mut fe, 172, (e.ads.len() * ad) as u32);
     }
-    tag(&mut fe, 261, ver, location);
+    for (k, (pos, len)) in e.ads.iter().enumerate() {
+        let at = hdr + k * ad;
+        match e.long_part {
+            None => {
+                put32(&mut fe, at, *len as u32);
+                put32(&mut fe, at + 4, *pos);
+            }
+            Some(part) => fe[at..at + 16].copy_from_slice(&long_ad(*len as u32, *pos, part, None)),
+        }
+    }
+    tag(&mut fe, if e.efe { 266 } else { 261 }, e.ver, e.location);
     fe
 }
 

@@ -274,6 +274,7 @@ impl CdArgs {
             audio_offset: self.verify_offset,
             layer_break: None,
             overburn: self.overburn,
+            layer_break_candidates: Vec::new(),
         }
     }
 }
@@ -384,6 +385,7 @@ where
                 audio_offset: None,
                 layer_break: *layer_break,
                 overburn: *overburn,
+                layer_break_candidates: Vec::new(),
             };
             if drive.contains(',') {
                 let ds = drive
@@ -441,9 +443,14 @@ pub(crate) struct FsArgs {
     /// Primary ISO 9660 names only (no Joliet long names)
     #[arg(long)]
     no_joliet: bool,
-    /// Add a UDF bridge (1.02 default, or 2.01); on automatically for files of 4 GiB and more
+    /// Add a UDF bridge (1.02 default, 2.01, 2.50 or 2.60); on automatically for files of 4 GiB
+    /// and more
     #[arg(long, num_args = 0..=1, default_missing_value = "1.02", value_name = "REV")]
     udf: Option<String>,
+    /// Video disc layout: dvd (VIDEO_TS, UDF 1.02, layer break on a cell boundary) or bd (BDMV,
+    /// UDF 2.50)
+    #[arg(long, value_parser = ["dvd", "bd"])]
+    video: Option<String>,
     /// On an appendable disc, do not carry the previous session's files into the new one
     #[arg(long)]
     no_import: bool,
@@ -1149,6 +1156,98 @@ mod tests {
         assert!(go(burn("3", Some(160))).unwrap_err().to_string().contains("layer 1 larger"));
         let s = go(Cmd::Media { drive: "2".into() }).unwrap();
         assert!(s.contains("(M-DISC)"), "{s}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn dump_tree(d: &burno_fs::Dir, host: &std::path::Path) {
+        std::fs::create_dir_all(host).unwrap();
+        for (n, node) in &d.entries {
+            match node {
+                burno_fs::Node::Dir(x) => dump_tree(x, &host.join(n)),
+                burno_fs::Node::File(f) => {
+                    let burno_fs::Content::Mem(m) = &f.content else { panic!() };
+                    std::fs::write(host.join(n), m.as_ref()).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn video_dvd_and_bd() {
+        let dir = std::env::temp_dir().join(format!("burno-cli-m12-{}", std::process::id()));
+        let dvd = dir.join("Movie");
+        dump_tree(&burno_fs::video::sample_dvd(2, true), &dvd);
+        let mut bd = burno_fs::Dir::new();
+        bd.add_bytes("BDMV/index.bdmv", b"INDX0200\0\0\0\0".to_vec()).unwrap();
+        bd.add_bytes("BDMV/MovieObject.bdmv", b"MOBJ0200\0\0\0\0".to_vec()).unwrap();
+        bd.add_bytes("BDMV/PLAYLIST/00000.mpls", b"MPLS0200".to_vec()).unwrap();
+        bd.add_bytes("BDMV/CLIPINF/00000.clpi", b"HDMV0200".to_vec()).unwrap();
+        bd.add_bytes("BDMV/STREAM/00000.m2ts", (0..300_000u32).map(|i| i as u8).collect()).unwrap();
+        let bdsrc = dir.join("Film");
+        dump_tree(&bd, &bdsrc);
+        let specs: Vec<_> = ["dvd+r", "bd-r"]
+            .iter()
+            .enumerate()
+            .map(|(n, m)| burno_image::VirtualSpec::parse(&format!("{m}:{}", dir.join(format!("d{n}.img")).display())))
+            .collect();
+        let vp = burno_image::VirtualPlatform::new(&specs).unwrap();
+        let go = |c: Cmd| {
+            let mut v = Vec::new();
+            run(&vp, &c, &mut v).map(|_| String::from_utf8(v).unwrap())
+        };
+        let fs = |video: &str, udf: Option<&str>| FsArgs {
+            video: Some(video.into()),
+            udf: udf.map(Into::into),
+            ..Default::default()
+        };
+        let burn = |drive: &str, src: &std::path::Path, fs: FsArgs| Cmd::Burn {
+            drive: drive.into(),
+            paths: vec![src.to_path_buf()],
+            fs,
+            speed: None,
+            test: false,
+            multisession: false,
+            no_verify: false,
+            no_bufe: false,
+            no_opc: false,
+            incremental: false,
+            layer_break: None,
+            overburn: false,
+            dry_run: false,
+        };
+        // DVD-Video: names upper-cased, title set addresses fixed, contiguous on the disc.
+        let iso = dir.join("movie.iso");
+        let s = go(Cmd::Mkiso { out: iso.clone(), paths: vec![dvd.clone()], fs: fs("dvd", None) }).unwrap();
+        assert!(s.contains("Note       renamed VIDEO_TS/vts_01_1.vob to VTS_01_1.VOB"), "{s}");
+        assert!(s.contains("fixed the start sector of 2 title(s)"), "{s}");
+        assert!(s.contains("DVD-Video, ISO 9660 + UDF 1.02") && s.contains("Cells      7 cell boundaries"), "{s}");
+        assert!(go(burn("0", &dvd, fs("dvd", Some("2.50")))).unwrap_err().to_string().contains("needs UDF 1.02"));
+        let s = go(burn("0", &dvd, fs("dvd", None))).unwrap();
+        assert!(s.contains("Verify     OK"), "{s}");
+        let mut f = std::fs::File::open(dir.join("d0.img")).unwrap();
+        let u = burno_fs::reader::udf_open(&mut f, 0).unwrap();
+        let all = burno_fs::reader::udf_walk(&mut f, &u).unwrap();
+        let at = |p: &str| all.iter().find(|e| e.path == p).unwrap_or_else(|| panic!("{p}")).extents[0].0;
+        assert!(all.iter().any(|e| e.path == "AUDIO_TS" && e.is_dir));
+        let ifo = all.iter().find(|e| e.path == "VIDEO_TS/VIDEO_TS.IFO").unwrap();
+        let ifo_data = burno_fs::reader::read_file(&mut f, ifo).unwrap();
+        let vts2 = u32::from_be_bytes(ifo_data[2048 + 8 + 12 + 8..][..4].try_into().unwrap());
+        assert_eq!(at("VIDEO_TS/VTS_02_0.IFO") - at("VIDEO_TS/VIDEO_TS.IFO"), vts2);
+        assert_eq!(at("VIDEO_TS/VTS_01_0.IFO"), at("VIDEO_TS/VIDEO_TS.IFO") + 10);
+        // BD-Video: UDF 2.50 with a metadata partition, CERTIFICATE added.
+        assert!(go(burn("1", &bdsrc, fs("bd", Some("1.02")))).unwrap_err().to_string().contains("2.50 or 2.60"));
+        let s = go(burn("1", &bdsrc, fs("bd", None))).unwrap();
+        assert!(s.contains("BD-Video, ISO 9660 + Joliet + UDF 2.50") && s.contains("Verify     OK"), "{s}");
+        let mut f = std::fs::File::open(dir.join("d1.img")).unwrap();
+        let u = burno_fs::reader::udf_open(&mut f, 0).unwrap();
+        assert_eq!(u.revision, 0x0250);
+        assert!(u.metadata.is_some());
+        let all = burno_fs::reader::udf_walk(&mut f, &u).unwrap();
+        assert!(all.iter().any(|e| e.path == "CERTIFICATE" && e.is_dir));
+        let m2ts = all.iter().find(|e| e.path == "BDMV/STREAM/00000.m2ts").unwrap();
+        let data = burno_fs::reader::read_file(&mut f, m2ts).unwrap();
+        assert!(data.len() == 300_000 && data.iter().enumerate().all(|(i, &b)| b == i as u8));
+        drop(vp);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

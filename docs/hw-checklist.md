@@ -159,3 +159,14 @@ medium (type + MID if known), Windows version, admin or not, and attach the `--t
 | 7 | DVD+R M-DISC on an M-DISC drive | "M-DISC" shown; written at 4x; verify OK | ☐ |
 | 8 | `burno burn E:,F: x.iso` on two drives (SATA + USB) | both verify OK; progress for both | ☐ |
 | 9 | Ctrl+C during a parallel burn | both drives stop; no close commands sent | ☐ |
+
+## M12 — Video discs, UDF 2.50/2.60
+| # | Test | Expected | Result |
+|---|---|---|---|
+| 1 | `burno burn E: Movie --video dvd` (single-layer DVD-Video folder) on DVD-R | plays in a standalone DVD player and VLC (disc menu works) | ☐ |
+| 2 | same on DVD+R; check with IfoEdit / PgcEdit | VTS start sectors match | ☐ |
+| 3 | DVD-Video 6–8 GB on DVD+R DL | break on a cell boundary (ImgBurn/IsoBuster shows L0); player crosses the break | ☐ |
+| 4 | DVD-Video folder with lower-case names (made on Linux) | renamed; disc plays | ☐ |
+| 5 | `burno burn E: Film --video bd` on BD-R | plays in a BD player / VLC; Windows Explorer shows BDMV, CERTIFICATE | ☐ |
+| 6 | `burno burn E: data --udf 2.50` on BD-R and BD-RE | Windows, macOS and Linux mount it (UDF 2.50) | ☐ |
+| 7 | same with `--udf 2.60` | mounts on Windows 10/11 and Linux | ☐ |
