@@ -15,7 +15,7 @@ burno-core = { path = "crates/core" }
 burno-platform-win = { path = "crates/platform-win" }
 burno-image = { path = "crates/image" }
 burno-fs = { path = "crates/fs" }
-burno-audio = { path = "crates/audio" }
+burno-audio = { path = "crates/audio", default-features = false }
 log = "0.4"
 sha2 = "0.10"
 md-5 = "0.10"

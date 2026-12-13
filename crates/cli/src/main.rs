@@ -2,6 +2,7 @@
 
 mod media;
 mod ops;
+mod rip;
 
 use burno_core::config::{feature_name, interface_name, profile_name, Rt};
 use burno_core::logging::LoggingTransport;
@@ -129,6 +130,59 @@ enum Cmd {
         #[arg(long)]
         mcn: Option<String>,
     },
+    /// Rip audio tracks to WAV or FLAC with read-offset correction, C2 re-reads and AccurateRip
+    Rip {
+        drive: String,
+        /// Output folder
+        dir: std::path::PathBuf,
+        /// wav or flac
+        #[arg(long, default_value = "flac")]
+        format: String,
+        /// Drive read offset in samples, or `auto` (AccurateRip drive list)
+        #[arg(long, default_value = "auto", allow_hyphen_values = true)]
+        offset: String,
+        /// Tracks to rip, e.g. 1,3,5 (default: all audio tracks)
+        #[arg(long, value_delimiter = ',')]
+        tracks: Vec<u8>,
+        /// Do not ask for C2 error pointers
+        #[arg(long)]
+        no_c2: bool,
+        /// Re-reads per sector while C2 errors persist
+        #[arg(long, default_value_t = 8)]
+        retries: u8,
+        /// Skip the AccurateRip online check
+        #[arg(long)]
+        no_accuraterip: bool,
+        /// Read speed in x (default: maximum)
+        #[arg(long)]
+        speed: Option<f64>,
+    },
+    /// Dump a CD's first session to BIN/CUE (raw 2352-byte sectors), optionally with a .sub file
+    Dump {
+        drive: String,
+        /// Output .cue (the .bin and .sub go next to it)
+        cue: std::path::PathBuf,
+        /// Also save raw P-W sub-channel (96 bytes per sector, CloneCD layout)
+        #[arg(long)]
+        sub: bool,
+        #[arg(long, default_value_t = 3)]
+        retries: u8,
+        /// Zero-fill unreadable sectors instead of stopping
+        #[arg(long)]
+        skip_errors: bool,
+    },
+    /// Copy a disc to a blank one (same drive or another) through a temporary image
+    Copy {
+        /// Source drive
+        from: String,
+        /// Destination drive (may be the same)
+        to: String,
+        #[command(flatten)]
+        cd: CdArgs,
+        /// Keep the image at this path (without extension) instead of a temporary file
+        #[arg(long)]
+        keep_image: Option<std::path::PathBuf>,
+    },
     /// Build an ISO 9660 + Joliet image from files and folders
     Mkiso {
         out: std::path::PathBuf,
@@ -183,6 +237,9 @@ pub struct CdArgs {
     /// Show the track layout and stop
     #[arg(long)]
     pub dry_run: bool,
+    /// Verify audio tracks too, reading with this combined read+write offset (samples)
+    #[arg(long, allow_hyphen_values = true)]
+    pub verify_offset: Option<i32>,
 }
 
 impl CdArgs {
@@ -195,6 +252,7 @@ impl CdArgs {
             bufe: !self.no_bufe,
             opc: !self.no_opc,
             incremental: self.tao,
+            audio_offset: self.verify_offset,
         }
     }
 }
@@ -248,6 +306,27 @@ where
             let o = burno_core::read::ReadOptions { retries: *retries, skip_errors: *skip_errors, speed_x: *speed };
             ops::read(open(p, &resolve(p, drive)?)?, path, o, out)
         }
+        Cmd::Rip { drive, dir, format, offset, tracks, no_c2, retries, no_accuraterip, speed } => {
+            let format = burno_audio::encode::Format::parse(format).ok_or("--format must be wav or flac")?;
+            let offset = match offset.as_str() {
+                "auto" => None,
+                o => Some(o.parse::<i32>().map_err(|_| "--offset must be a number of samples or auto")?),
+            };
+            let a = rip::RipArgs {
+                format,
+                offset,
+                tracks: tracks.clone(),
+                c2: !no_c2,
+                retries: *retries,
+                accuraterip: !no_accuraterip,
+                speed: *speed,
+            };
+            rip::rip(open(p, &resolve(p, drive)?)?, dir, a, out)
+        }
+        Cmd::Dump { drive, cue, sub, retries, skip_errors } => {
+            rip::dump(open(p, &resolve(p, drive)?)?, cue, *sub, *retries, *skip_errors, out)
+        }
+        Cmd::Copy { from, to, cd, keep_image } => rip::copy(p, from, to, cd, keep_image.as_deref(), out),
         Cmd::Verify { drive, image } => ops::verify(open(p, &resolve(p, drive)?)?, image, out),
         Cmd::Hash { target } => {
             let path = std::path::Path::new(target);
@@ -266,6 +345,7 @@ where
                 bufe: !no_bufe,
                 opc: !no_opc,
                 incremental: *incremental,
+                audio_offset: None,
             };
             ops::burn(open(p, &resolve(p, drive)?)?, paths, fs, o, *dry_run, out)
         }
@@ -361,7 +441,7 @@ fn drives<P: Platform>(p: &P, out: &mut dyn Write) -> Res {
 }
 
 /// Accept `E`, `e:`, `E:\`, an index, or the exact OS path.
-fn resolve<P: Platform>(p: &P, s: &str) -> Res<DriveId> {
+pub(crate) fn resolve<P: Platform>(p: &P, s: &str) -> Res<DriveId> {
     let ids = p.enumerate()?;
     if let Ok(i) = s.parse::<usize>() {
         return ids.get(i).cloned().ok_or_else(|| format!("no drive with index {i} (see `burno drives`)").into());
@@ -784,6 +864,90 @@ mod tests {
         drop(vp);
         let img = std::fs::read(&disc2).unwrap();
         assert_eq!(img[2048], 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rip_dump_and_copy() {
+        let dir = std::env::temp_dir().join(format!("burno-cli-m9-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pcm = |secs: u32, k: u32| -> Vec<u8> { (0..44_100 * secs * 4).map(|i| (i * k % 251) as u8).collect() };
+        let wav = |name: &str, data: &[u8]| {
+            let mut v = burno_audio::decode::wav_header(data.len() as u32).to_vec();
+            v.extend_from_slice(data);
+            let p = dir.join(name);
+            std::fs::write(&p, v).unwrap();
+            p
+        };
+        let (pa, pb) = (pcm(5, 7), pcm(4, 3));
+        let (a, b) = (wav("one.wav", &pa), wav("two.wav", &pb));
+        let specs = [
+            burno_image::VirtualSpec::parse(&format!("cd-r:{}", dir.join("src.img").display())),
+            burno_image::VirtualSpec::parse(&format!("cd-r:{}", dir.join("dst.img").display())),
+        ];
+        let vp = burno_image::VirtualPlatform::new(&specs).unwrap();
+        let go = |c: Cmd| {
+            let mut v = Vec::new();
+            run(&vp, &c, &mut v).map(|_| String::from_utf8(v).unwrap())
+        };
+        let s = go(Cmd::Audio {
+            drive: "0".into(),
+            files: vec![a, b],
+            cd: CdArgs { verify_offset: Some(0), ..Default::default() },
+            gap: 2.0,
+            cd_text: true,
+            title: Some("Holiday".into()),
+            performer: Some("Band".into()),
+            mcn: Some("0123456789012".into()),
+        })
+        .unwrap();
+        assert!(s.contains("Verify     track 01 OK") && s.contains("Verify     track 02 OK"), "{s}");
+        let rip_cmd = |drive: &str, out: &std::path::Path, format: &str| Cmd::Rip {
+            drive: drive.into(),
+            dir: out.to_path_buf(),
+            format: format.into(),
+            offset: "0".into(),
+            tracks: vec![],
+            no_c2: false,
+            retries: 2,
+            no_accuraterip: true,
+            speed: None,
+        };
+        let r1 = dir.join("rip1");
+        let s = go(rip_cmd("0", &r1, "flac")).unwrap();
+        assert!(s.contains("Album      \"Holiday\" by Band") && s.contains("MCN        0123456789012"), "{s}");
+        assert!(s.contains("Track 01   00:05.00  01 - one.flac  AR v1"), "{s}");
+        assert!(s.contains("Ripped     2 tracks"), "{s}");
+        assert!(r1.join("rip.log").exists());
+        let decoded = |p: std::path::PathBuf| {
+            let f = burno_audio::decode::open(&p).unwrap();
+            let mut v = Vec::new();
+            std::io::Read::read_to_end(&mut f.source.open().unwrap(), &mut v).unwrap();
+            (v, f.tags)
+        };
+        let (got, tags) = decoded(r1.join("01 - one.flac"));
+        assert!(got == pa, "track 1 differs");
+        assert_eq!(tags.album.as_deref(), Some("Holiday"));
+        assert!(decoded(r1.join("02 - two.flac")).0 == pb, "track 2 differs");
+        // BIN/CUE dump with sub-channel
+        let cue = dir.join("dump.cue");
+        let s =
+            go(Cmd::Dump { drive: "0".into(), cue: cue.clone(), sub: true, retries: 1, skip_errors: false }).unwrap();
+        assert!(s.contains("Dumped     825 sectors (2 tracks)"), "{s}");
+        let text = std::fs::read_to_string(&cue).unwrap();
+        for want in
+            ["CATALOG 0123456789012", "TITLE \"Holiday\"", "TRACK 02 AUDIO", "INDEX 00 00:05:00", "INDEX 01 00:07:00"]
+        {
+            assert!(text.contains(want), "{want} missing in\n{text}");
+        }
+        assert_eq!(std::fs::metadata(dir.join("dump.sub")).unwrap().len(), 825 * 96);
+        // disc copy 0 -> 1 through BIN/CUE, then rip the copy
+        let s = go(Cmd::Copy { from: "0".into(), to: "1".into(), cd: CdArgs::default(), keep_image: None }).unwrap();
+        assert!(s.contains("Burned     2 tracks"), "{s}");
+        let r2 = dir.join("rip2");
+        go(rip_cmd("1", &r2, "wav")).unwrap();
+        assert!(decoded(r2.join("01 - one.wav")).0 == pa, "copied track 1 differs");
+        assert!(decoded(r2.join("02 - two.wav")).0 == pb, "copied track 2 differs");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

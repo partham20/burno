@@ -15,7 +15,7 @@ path = "src/main.rs"
 burno-core.workspace = true
 burno-image.workspace = true
 burno-fs.workspace = true
-burno-audio.workspace = true
+burno-audio = { workspace = true, default-features = false }
 ctrlc = "3"
 log.workspace = true
 clap = { version = "4", features = ["derive"] }
@@ -23,3 +23,8 @@ env_logger = { version = "0.11", default-features = false, features = ["auto-col
 
 [target.'cfg(windows)'.dependencies]
 burno-platform-win.workspace = true
+
+[features]
+default = ["net"]
+# AccurateRip online lookups
+net = ["burno-audio/net"]

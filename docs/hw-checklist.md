@@ -121,3 +121,16 @@ medium (type + MID if known), Windows version, admin or not, and attach the `--t
 | 6 | mixed-mode cue (MODE1 + AUDIO) | data track mounts, audio plays | ☐ |
 | 7 | CD-Extra: `burno audio E: … --multisession`, then `burno burn E: folder` | player plays audio; Explorer shows the folder | ☐ |
 | 8 | `--test` audio burn | nothing recorded, disc still blank | ☐ |
+
+## M9 — Rip, dump, copy
+| # | Test | Expected | Result |
+|---|---|---|---|
+| 1 | `burno rip E: out` on a pressed audio CD in the AccurateRip DB | offset found, every track "AR accurate" | ☐ |
+| 2 | same CD, `--offset N` with the drive's known offset, `--format wav` | WAV bit-identical to an EAC secure rip | ☐ |
+| 3 | scratched CD | suspect sectors listed in rip.log; recovered count > 0 | ☐ |
+| 4 | CD with hidden track / pregaps | cue INDEX 00 matches EAC's cue | ☐ |
+| 5 | CD with MCN/ISRC/CD-Text | values in cue and FLAC tags | ☐ |
+| 6 | `burno dump E: game.cue --sub` on a PS1/mixed-mode CD | BIN matches a CloneCD/IsoBuster dump; .sub matches CloneCD .sub | ☐ |
+| 7 | `burno copy E: F:` audio CD → CD-R | copy rips AR-accurate (same pressing CRCs) | ☐ |
+| 8 | `burno copy E: E:` (one drive) | ejects, asks for blank, burns | ☐ |
+| 9 | `burno audio E: … --verify-offset N` | "Verify track NN OK" for all tracks | ☐ |

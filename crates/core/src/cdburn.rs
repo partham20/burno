@@ -257,6 +257,43 @@ fn check_isrc(s: &str) -> Result<(), MmcError> {
 }
 
 impl<T: ScsiTransport> Drive<T> {
+    /// Rip an audio track back with `offset` and compare with its source (index 1 onwards).
+    fn verify_audio(
+        &mut self,
+        t: &CdTrack,
+        p: &CdTrackPlan,
+        end: u32,
+        offset: i32,
+        ctx: &Ctx,
+    ) -> Result<Digests, MmcError> {
+        ctx.stage(Stage::Verifying);
+        let mut src = t.source.open()?;
+        let skip = t.pregap_in_source as u64 * 2352;
+        std::io::copy(&mut (&mut src).take(skip), &mut std::io::sink())?;
+        let bytes = t.source.len_bytes().saturating_sub(skip);
+        let mut left = bytes;
+        let mut pos = 0u64;
+        let mut h = crate::read::Hasher::default();
+        let mut want = Vec::new();
+        let opts = crate::rip::RipOptions { offset, c2: false, retries: 2, speed_x: None };
+        let blocks = bytes.div_ceil(2352) as u32;
+        self.rip_audio(p.start.max(0) as u32, blocks, (0, end), &opts, ctx, |got| {
+            let n = left.min(got.len() as u64) as usize;
+            want.resize(got.len(), 0);
+            src.read_exact(&mut want[..n])?;
+            want[n..].fill(0);
+            if want[..] != *got {
+                let i = want.iter().zip(got).position(|(a, b)| a != b).unwrap_or(0) as u64;
+                return Err(MmcError::Mismatch { lba: p.start.max(0) as u32 + ((pos + i) / 2352) as u32 });
+            }
+            h.update(&got[..n]);
+            left -= n as u64;
+            pos += got.len() as u64;
+            Ok(())
+        })?;
+        Ok(h.finish())
+    }
+
     /// Work out where every track goes; fails if it does not fit.
     pub fn plan_cd(&mut self, layout: &CdLayout, opts: &BurnOptions) -> Result<CdPlan, MmcError> {
         self.test_unit_ready()?;
@@ -349,7 +386,12 @@ impl<T: ScsiTransport> Drive<T> {
                     std::io::copy(&mut (&mut src).take(skip), &mut std::io::sink())?;
                     let bytes = t.source.len_bytes().saturating_sub(skip);
                     verified.push((p.number, self.verify(&mut src, p.start as u32, bytes, ctx)?));
+                } else if let (TrackKind::Audio, Some(off)) = (t.kind, opts.audio_offset) {
+                    verified.push((p.number, self.verify_audio(t, p, plan.lead_out.max(0) as u32, off, ctx)?));
                 }
+            }
+            if opts.audio_offset.is_none() && layout.tracks.iter().any(|t| t.kind == TrackKind::Audio) {
+                ctx.info("audio tracks not verified (no drive offset given)");
             }
         }
         if opts.test {
@@ -582,9 +624,10 @@ mod tests {
         text.set(crate::cdtext::PERFORMER, 3, "Band");
         let layout =
             CdLayout { tracks: vec![t1, t2, t3], mcn: Some("0123456789012".into()), cd_text: Some(text.clone()) };
-        let r = d.burn_cd(&layout, &BurnOptions::default(), &Ctx::default()).unwrap();
+        let r =
+            d.burn_cd(&layout, &BurnOptions { audio_offset: Some(0), ..Default::default() }, &Ctx::default()).unwrap();
         assert!(!r.plan.tao && r.plan.cd_text);
-        assert_eq!(r.verified.len(), 1);
+        assert_eq!(r.verified.len(), 3);
         let toc = d.read_toc().unwrap();
         let starts: Vec<(u8, u32, u8)> = toc.tracks().map(|e| (e.track, e.lba, e.control)).collect();
         assert_eq!(&starts[..3], &[(1, 0, 4), (2, 550, 0), (3, 945, 0)]);
