@@ -1,9 +1,11 @@
-//! Writing a 2048-byte data image to DVD and BD media (M3). CD data and audio come in M4/M8.
+//! Writing a 2048-byte data image to CD (M4), DVD and BD media (M3). Audio CD comes in M8.
 //!
 //! Flows follow PLAN.md §3:
 //! * DVD-R/-RW sequential, blank disc: page 05h DAO → RESERVE TRACK → WRITE → SYNC CACHE (drive closes).
 //! * DVD-R/-RW sequential, appendable: page 05h incremental → WRITE at NWA → SYNC → CLOSE TRACK → CLOSE SESSION.
 //! * DVD+R (DL), BD-R SRM: WRITE at NWA → SYNC → CLOSE TRACK → CLOSE SESSION (func 2) or finalize (func 6).
+//! * CD-R/RW blank: page 05h SAO → SEND CUE SHEET → WRITE from −150 (pregap) → SYNC CACHE (drive writes lead-out).
+//! * CD-R/RW appendable or TAO: page 05h TAO → WRITE at NWA → SYNC → CLOSE TRACK → CLOSE SESSION (per MultiSession).
 //! * DVD+RW, BD-RE, DVD-RAM, restricted-overwrite DVD-RW: WRITE from LBA 0 → SYNC (DVD+RW: CLOSE func 2).
 //!
 //! Everything here is checked against the simulator only; see docs/milestones/M3.md for what is
@@ -54,6 +56,10 @@ impl Source for MemSource {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flow {
+    /// CD Session-At-Once (blank disc): cue sheet, pregap from −150, drive closes.
+    CdSao,
+    /// CD Track-At-Once: write at NWA, close track and session.
+    CdTao,
     /// DVD-R/-RW Disc-At-Once on a blank disc.
     DvdMinusDao,
     /// DVD-R/-RW incremental on an appendable disc.
@@ -80,7 +86,7 @@ pub struct BurnOptions {
     pub bufe: bool,
     /// Ask the drive for power calibration before writing (SEND OPC, DoOPC=1).
     pub opc: bool,
-    /// Force incremental instead of DAO on blank DVD-R/-RW.
+    /// Blank CD or DVD-R/-RW: Track-At-Once / incremental instead of SAO / DAO.
     pub incremental: bool,
 }
 
@@ -126,7 +132,8 @@ pub fn flow_for(profile: u16, status: DiscStatus, opts: &BurnOptions) -> Result<
         0x41 => Flow::BdrSrm,
         0x12 | 0x13 | 0x1A | 0x2A | 0x43 => Flow::Overwrite,
         0x42 => return bad("BD-R RRM is not supported; use SRM media/format"),
-        0x09 | 0x0A => return bad("CD writing arrives in M4"),
+        0x09 | 0x0A if status == DiscStatus::Empty && !opts.incremental => Flow::CdSao,
+        0x09 | 0x0A => Flow::CdTao,
         0 => return bad("no medium"),
         _ => return bad(&format!("medium (profile {profile:04X}h) is not writable")),
     };
@@ -137,7 +144,7 @@ pub fn flow_for(profile: u16, status: DiscStatus, opts: &BurnOptions) -> Result<
             _ => {}
         }
     }
-    if opts.test && !matches!(flow, Flow::DvdMinusDao | Flow::DvdMinusIncremental) {
+    if opts.test && !matches!(flow, Flow::DvdMinusDao | Flow::DvdMinusIncremental | Flow::CdSao | Flow::CdTao) {
         return bad("test write is only possible on CD-R/RW and DVD-R/-RW");
     }
     Ok(flow)
@@ -285,16 +292,24 @@ impl<T: ScsiTransport> Drive<T> {
         opts: &BurnOptions,
         ctx: &Ctx,
     ) -> Result<Option<Digests>, MmcError> {
-        let minus = matches!(plan.flow, Flow::DvdMinusDao | Flow::DvdMinusIncremental);
-        if minus {
+        let page05 = match plan.flow {
+            Flow::DvdMinusDao | Flow::CdSao => Some(write_type::SAO),
+            Flow::DvdMinusIncremental => Some(write_type::PACKET),
+            Flow::CdTao => Some(write_type::TAO),
+            _ => None,
+        };
+        let cd = matches!(plan.flow, Flow::CdSao | Flow::CdTao);
+        if let Some(wt) = page05 {
             self.set_write_params(|w| {
-                w.set_write_type(if plan.flow == Flow::DvdMinusDao { write_type::SAO } else { write_type::PACKET });
+                w.set_write_type(wt);
                 w.set_test_write(opts.test);
                 w.set_bufe(opts.bufe);
                 w.set_multisession(if opts.finalize { 0 } else { 3 });
                 w.set_fixed_packet(false);
-                w.set_track_mode(5);
+                // CD: data, uninterrupted (4). DVD-R: data, incremental allowed (5).
+                w.set_track_mode(if cd { 4 } else { 5 });
                 w.set_data_block_type(modepage::dbt::MODE1);
+                w.set_session_format(0x00);
                 w.set_link_size(None);
             })?;
         } else if opts.bufe {
@@ -320,8 +335,26 @@ impl<T: ScsiTransport> Drive<T> {
             start = t.next_writable.unwrap_or(t.start);
         }
 
+        if plan.flow == Flow::CdSao {
+            let cue = crate::cue::CueSheet::data_track(plan.blocks).encode();
+            let mut b = crate::buf::AlignedBuf::new(cue.len(), self.transport().alignment());
+            b.as_mut_slice().copy_from_slice(&cue);
+            self.exec(&cdb::send_cue_sheet(cue.len() as u32), DataDir::Out(b.as_slice()), SHORT_TIMEOUT)?;
+        }
+
         ctx.stage(Stage::Writing);
-        let r = self.write_image(plan, start, src, ctx);
+        let mut r = Ok(());
+        if plan.flow == Flow::CdSao {
+            // Track 1 pregap, LBA −150..−1: Mode 1 zeros from the host as the cue sheet declares.
+            let zeros = vec![0u8; 30 * BLOCK];
+            let mut l = -(crate::cue::PREGAP as i32);
+            while l < 0 && r.is_ok() {
+                let n = (-l).min(30) as usize;
+                r = self.write_blocks(l as u32, &zeros[..n * BLOCK]);
+                l += n as i32;
+            }
+        }
+        let r = r.and_then(|_| self.write_image(plan, start, src, ctx));
         if let Err(e) = r {
             // Flush what reached the drive so the disc is not left mid-write; never close on error.
             let _ = self.sync_cache(ctx);
@@ -335,8 +368,8 @@ impl<T: ScsiTransport> Drive<T> {
         self.sync_cache(ctx)?;
         if !opts.test {
             match plan.flow {
-                Flow::DvdMinusDao => {}
-                Flow::DvdMinusIncremental => {
+                Flow::DvdMinusDao | Flow::CdSao => {}
+                Flow::DvdMinusIncremental | Flow::CdTao => {
                     self.close_cmd(close::TRACK, plan.track, ctx)?;
                     self.close_cmd(close::SESSION, 0, ctx)?;
                 }
@@ -553,8 +586,6 @@ mod tests {
         assert!(e.to_string().contains("free"), "{e}");
         let mut d = drive(SimDisc::dvd_rom(100));
         assert!(d.plan_burn(2048, &BurnOptions::default()).is_err());
-        let mut d = drive(SimDisc::cd_r());
-        assert!(d.plan_burn(2048, &BurnOptions::default()).unwrap_err().to_string().contains("M4"));
         let mut d = drive(SimDisc::dvd_plus_r());
         assert!(d.plan_burn(0, &BurnOptions::default()).is_err());
     }
@@ -584,6 +615,53 @@ mod tests {
         assert!(matches!(d.burn(&image(100, 0), &BurnOptions::default(), &ctx), Err(MmcError::Cancelled)));
         assert!(!ops(&d).contains(&op::CLOSE_TRACK_SESSION));
         assert!(ops(&d).contains(&op::SYNC_CACHE));
+    }
+
+    #[test]
+    fn cd_r_sao_then_tao_second_session() {
+        let mut d = drive(SimDisc::cd_r());
+        let opts = BurnOptions { finalize: false, ..Default::default() };
+        let r = d.burn(&image(500, 3), &opts, &Ctx::default()).unwrap();
+        assert_eq!(r.plan.flow, Flow::CdSao);
+        assert!(r.verified.is_some());
+        let t = d.transport();
+        let cue = t.history.iter().find(|c| c[0] == op::SEND_CUE_SHEET).unwrap();
+        assert_eq!(cue[8], 32);
+        assert_eq!(t.history.iter().find(|c| c[0] == op::WRITE_10).unwrap()[2..6], (-150i32).to_be_bytes());
+        assert_eq!(t.wparams.write_type(), write_type::SAO);
+        assert_eq!((t.wparams.multisession(), t.wparams.track_mode()), (3, 4));
+        assert!(!t.history.iter().any(|c| c[0] == op::CLOSE_TRACK_SESSION));
+        assert_eq!(d.read_disc_info().unwrap().status, DiscStatus::Appendable);
+
+        let r2 = d.burn(&image(200, 0), &BurnOptions::default(), &Ctx::default()).unwrap();
+        assert_eq!(r2.plan.flow, Flow::CdTao);
+        assert_eq!((r2.plan.start, r2.plan.track), (500 + 11_400, 2));
+        assert_eq!(d.transport().wparams.write_type(), write_type::TAO);
+        let disc = d.transport().disc.clone().unwrap();
+        assert!(disc.finalized);
+        assert_eq!(disc.session_count(), 2);
+        let toc = d.read_full_toc().unwrap();
+        assert_eq!(toc.last, 2);
+        // the second session is readable at its own start
+        let mut buf = vec![0u8; BLOCK];
+        d.read_blocks(11_900, 1, &mut buf).unwrap();
+        assert_eq!(&buf[..4], &7u32.to_be_bytes());
+    }
+
+    #[test]
+    fn cd_rw_test_write_and_cue_rules() {
+        let mut d = drive(SimDisc::cd_rw());
+        let opts = BurnOptions { test: true, ..Default::default() };
+        d.burn(&image(100, 0), &opts, &Ctx::default()).unwrap();
+        assert_eq!(d.read_disc_info().unwrap().status, DiscStatus::Empty);
+        // image bigger than the ATIP capacity is refused before writing
+        let e = d.plan_burn(360_000 * 2048, &BurnOptions::default()).unwrap_err();
+        assert!(e.to_string().contains("free"), "{e}");
+        // writing in SAO without a cue sheet is a sequence error
+        let mut d = drive(SimDisc::cd_r());
+        d.set_write_params(|w| w.set_write_type(write_type::SAO)).unwrap();
+        let e = d.write_blocks(-150i32 as u32, &vec![0u8; BLOCK]).unwrap_err();
+        assert_eq!(e.sense().unwrap().asc, 0x2C);
     }
 
     #[test]

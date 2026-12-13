@@ -24,6 +24,7 @@ pub mod op {
     pub const MODE_SELECT_10: u8 = 0x55;
     pub const CLOSE_TRACK_SESSION: u8 = 0x5B;
     pub const READ_BUFFER_CAPACITY: u8 = 0x5C;
+    pub const SEND_CUE_SHEET: u8 = 0x5D;
     pub const SET_CD_SPEED: u8 = 0xBB;
     pub const SET_STREAMING: u8 = 0xB6;
     pub const READ_12: u8 = 0xA8;
@@ -236,6 +237,12 @@ pub mod close {
 pub fn close_track_session(immed: bool, func: u8, number: u16) -> [u8; 10] {
     let n = number.to_be_bytes();
     [op::CLOSE_TRACK_SESSION, immed as u8, func & 7, 0, n[0], n[1], 0, 0, 0, 0]
+}
+
+/// SEND CUE SHEET with `len` bytes of cue entries.
+pub fn send_cue_sheet(len: u32) -> [u8; 10] {
+    let l = len.to_be_bytes();
+    [op::SEND_CUE_SHEET, 0, 0, 0, 0, 0, l[1], l[2], l[3], 0]
 }
 
 /// READ BUFFER CAPACITY (byte form), 12 bytes.
