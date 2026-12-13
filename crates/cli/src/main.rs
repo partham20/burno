@@ -76,6 +76,7 @@ enum Cmd {
     /// Write an ISO/UDF image to a CD, DVD or BD
     /// Burn an image file, or files and folders (built into ISO 9660 + Joliet on the fly)
     Burn {
+        /// Drive, or several separated by commas to burn the same data on each in parallel
         drive: String,
         /// One .iso/.img file, or any number of files and folders
         #[arg(required = true)]
@@ -103,6 +104,12 @@ enum Cmd {
         /// Blank CD or DVD-R/-RW: Track-At-Once / incremental instead of SAO / DAO
         #[arg(long)]
         incremental: bool,
+        /// DVD+R DL: blocks on layer 0 (multiple of 16; default: middle when the image is larger than L0)
+        #[arg(long)]
+        layer_break: Option<u32>,
+        /// CD (SAO): allow up to 2 minutes past the disc's rated capacity
+        #[arg(long)]
+        overburn: bool,
         /// Show what would be written and stop
         #[arg(long)]
         dry_run: bool,
@@ -249,6 +256,9 @@ pub struct CdArgs {
     /// Verify audio tracks too, reading with this combined read+write offset (samples)
     #[arg(long, allow_hyphen_values = true)]
     pub verify_offset: Option<i32>,
+    /// Allow up to 2 minutes past the disc's rated capacity (SAO only)
+    #[arg(long)]
+    pub overburn: bool,
 }
 
 impl CdArgs {
@@ -262,6 +272,8 @@ impl CdArgs {
             opc: !self.no_opc,
             incremental: self.tao,
             audio_offset: self.verify_offset,
+            layer_break: None,
+            overburn: self.overburn,
         }
     }
 }
@@ -346,7 +358,21 @@ where
                 ops::hash_disc(open(p, &resolve(p, target)?)?, out)
             }
         }
-        Cmd::Burn { drive, paths, fs, speed, test, multisession, no_verify, no_bufe, no_opc, incremental, dry_run } => {
+        Cmd::Burn {
+            drive,
+            paths,
+            fs,
+            speed,
+            test,
+            multisession,
+            no_verify,
+            no_bufe,
+            no_opc,
+            incremental,
+            layer_break,
+            overburn,
+            dry_run,
+        } => {
             let o = burno_core::burn::BurnOptions {
                 speed_x: *speed,
                 test: *test,
@@ -356,7 +382,19 @@ where
                 opc: !no_opc,
                 incremental: *incremental,
                 audio_offset: None,
+                layer_break: *layer_break,
+                overburn: *overburn,
             };
+            if drive.contains(',') {
+                let ds = drive
+                    .split(',')
+                    .map(|n| -> Res<_> {
+                        let id = resolve(p, n.trim())?;
+                        Ok((id.name.clone(), open(p, &id)?))
+                    })
+                    .collect::<Res<Vec<_>>>()?;
+                return ops::burn_many(ds, paths, fs, o, *dry_run, out);
+            }
             ops::burn(open(p, &resolve(p, drive)?)?, paths, fs, o, *dry_run, out)
         }
         Cmd::Audio { drive, files, cd, gap, cd_text, title, performer, mcn } => {
@@ -614,6 +652,8 @@ mod tests {
                 no_bufe: false,
                 no_opc: false,
                 incremental: false,
+                layer_break: None,
+                overburn: false,
                 dry_run: false,
             };
             run(&vp, &c, &mut v).map(|_| String::from_utf8(v).unwrap())
@@ -687,6 +727,8 @@ mod tests {
             no_bufe: false,
             no_opc: false,
             incremental: false,
+            layer_break: None,
+            overburn: false,
             dry_run: false,
         };
         run(&vp, &c, &mut v).unwrap();
@@ -729,6 +771,8 @@ mod tests {
                     no_bufe: false,
                     no_opc: false,
                     incremental: false,
+                    layer_break: None,
+                    overburn: false,
                     dry_run: dry,
                 };
                 run(&vp, &c, &mut v).map(|_| String::from_utf8(v).unwrap())
@@ -830,6 +874,8 @@ mod tests {
             no_bufe: false,
             no_opc: false,
             incremental: false,
+            layer_break: None,
+            overburn: false,
             dry_run: false,
         };
         let s = go(c).unwrap();
@@ -866,6 +912,8 @@ mod tests {
             no_bufe: false,
             no_opc: false,
             incremental: false,
+            layer_break: None,
+            overburn: false,
             dry_run: false,
         };
         run(&vp, &c, &mut v).unwrap();
@@ -1017,6 +1065,8 @@ mod tests {
             no_bufe: false,
             no_opc: false,
             incremental: false,
+            layer_break: None,
+            overburn: false,
             dry_run: false,
         };
         for (drive, img) in [("1", dir.join("conv.mds")), ("2", dir.join("disc.ccd"))] {
@@ -1046,6 +1096,59 @@ mod tests {
             assert!(read(n1) == pa, "drive {drive} track 1 differs");
             assert!(read(n2) == pb, "drive {drive} track 2 differs");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn parallel_burn_and_dl_media() {
+        let dir = std::env::temp_dir().join(format!("burno-cli-m11-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("in.iso");
+        let img: Vec<u8> = (0..400 * 2048u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&src, &img).unwrap();
+        let specs: Vec<_> = ["dvd+r", "bd-r", "dvd+r-mdisc", "dvd+r-dl"]
+            .iter()
+            .enumerate()
+            .map(|(n, m)| burno_image::VirtualSpec::parse(&format!("{m}:{}", dir.join(format!("d{n}.img")).display())))
+            .collect();
+        let vp = burno_image::VirtualPlatform::new(&specs).unwrap();
+        let go = |c: Cmd| {
+            let mut v = Vec::new();
+            run(&vp, &c, &mut v).map(|_| String::from_utf8(v).unwrap())
+        };
+        let burn = |drive: &str, lb: Option<u32>| Cmd::Burn {
+            drive: drive.into(),
+            paths: vec![src.clone()],
+            fs: FsArgs::default(),
+            speed: None,
+            test: false,
+            multisession: false,
+            no_verify: false,
+            no_bufe: false,
+            no_opc: false,
+            incremental: false,
+            layer_break: lb,
+            overburn: false,
+            dry_run: false,
+        };
+        assert!(go(burn("0,0", None)).unwrap_err().to_string().contains("twice"));
+        let s = go(burn("0, 1,2", None)).unwrap();
+        for n in ["VIRT0", "VIRT1", "VIRT2"] {
+            assert!(s.contains(&format!("Burned     {n}: 400 blocks")) && s.contains("verify OK"), "{s}");
+        }
+        for n in 0..3 {
+            let mut on_disc = std::fs::read(dir.join(format!("d{n}.img"))).unwrap();
+            on_disc.truncate(img.len());
+            assert!(on_disc == img, "drive {n} differs");
+        }
+        // discs are no longer blank
+        assert!(go(burn("0,1", None)).unwrap_err().to_string().contains("blank"));
+        // DL media info and a layer break that leaves L1 bigger than L0
+        let s = go(Cmd::Media { drive: "3".into() }).unwrap();
+        assert!(s.contains("Layer 0    2086912 blocks (maximum, not set yet)"), "{s}");
+        assert!(go(burn("3", Some(160))).unwrap_err().to_string().contains("layer 1 larger"));
+        let s = go(Cmd::Media { drive: "2".into() }).unwrap();
+        assert!(s.contains("(M-DISC)"), "{s}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

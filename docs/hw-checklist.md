@@ -146,3 +146,16 @@ medium (type + MID if known), Windows version, admin or not, and attach the `--t
 | 6 | `burno dump E: d.mds --sub`, open in Alcohol / DAEMON Tools | mounts; data readable | ☐ |
 | 7 | `burno dump E: d.ccd --sub`, open in CloneCD | opens; burning it in CloneCD works | ☐ |
 | 8 | `burno convert x.nrg y.cue` then `burno burn E: y.cue` | same disc as burning x.nrg | ☐ |
+
+## M11 — DL, overburn, M-DISC, parallel
+| # | Test | Expected | Result |
+|---|---|---|---|
+| 1 | `burno media E:` with blank DVD+R DL | "Layer 0 … (maximum, not set yet)" | ☐ |
+| 2 | `burno burn E: big.iso` (5–8 GB) on DVD+R DL | break in the middle; disc reads back; `burno media` shows break set | ☐ |
+| 3 | same with `--layer-break N` | IsoBuster / ImgBurn shows L0 = N | ☐ |
+| 4 | DVD-R DL burn of a 6 GB image | drive's break; verify OK | ☐ |
+| 5 | BD-R DL 50 GB burn | verify OK | ☐ |
+| 6 | `burno burn E: x.iso --overburn` on CD-R, image 1 min over | burn OK, last files read back (or drive refuses cleanly) | ☐ |
+| 7 | DVD+R M-DISC on an M-DISC drive | "M-DISC" shown; written at 4x; verify OK | ☐ |
+| 8 | `burno burn E:,F: x.iso` on two drives (SATA + USB) | both verify OK; progress for both | ☐ |
+| 9 | Ctrl+C during a parallel burn | both drives stop; no close commands sent | ☐ |

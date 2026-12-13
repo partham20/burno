@@ -42,6 +42,10 @@ pub fn media<T: ScsiTransport>(d: &mut Drive<T>, out: &mut dyn Write) -> Res {
     if let Some(p) = &r.physical {
         writeln!(out, "Book type  {}, {} layer(s)", p.book_name(), p.layers)?;
     }
+    if let Some(l) = &r.layer {
+        let how = if l.fixed { "set" } else { "maximum, not set yet" };
+        writeln!(out, "Layer 0    {} blocks ({how})", l.l0)?;
+    }
     if let Some(a) = &r.atip {
         writeln!(
             out,

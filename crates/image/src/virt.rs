@@ -21,6 +21,8 @@ pub const MEDIA: &[(&str, MediaFn)] = &[
     ("dvd-rw", SimDisc::dvd_minus_rw),
     ("dvd+r", SimDisc::dvd_plus_r),
     ("dvd+r-dl", SimDisc::dvd_plus_r_dl),
+    ("dvd-r-dl", SimDisc::dvd_minus_r_dl),
+    ("dvd+r-mdisc", SimDisc::dvd_plus_r_mdisc),
     ("dvd+rw", SimDisc::dvd_plus_rw),
     ("bd-r", SimDisc::bd_r),
     ("bd-re", SimDisc::bd_re),

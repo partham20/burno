@@ -332,13 +332,15 @@ impl<T: ScsiTransport> Drive<T> {
             lead_out = tracks.last().map(|t| t.start + t.length as i32).unwrap_or(0);
         }
         let used = (lead_out - nwa as i32).max(0) as u32;
-        if used > inv.free_blocks {
-            return Err(MmcError::Invalid(format!(
-                "tracks need {used} blocks ({}), disc has {} free",
+        let flow = if tao { crate::burn::Flow::CdTao } else { crate::burn::Flow::CdSao };
+        crate::burn::check_fit(used, inv.free_blocks, flow, opts).map_err(|_| {
+            let extra = if opts.overburn { " (overburn: SAO only, at most 2 minutes over)" } else { "" };
+            MmcError::Invalid(format!(
+                "tracks need {used} blocks ({}), disc has {} free{extra}",
                 Msf::from_lba(used as i32 - 150),
                 inv.free_blocks
-            )));
-        }
+            ))
+        })?;
         Ok(CdPlan { profile, tao, tracks, lead_out, free: inv.free_blocks, cd_text: cd_text && !tao })
     }
 
@@ -364,6 +366,13 @@ impl<T: ScsiTransport> Drive<T> {
             if plan.cd_text { ", CD-Text" } else { "" },
             if opts.test { ", TEST WRITE" } else { "" }
         ));
+        let used = plan.lead_out.max(0) as u32; // SAO starts on a blank disc
+        if !plan.tao && used > plan.free {
+            ctx.warn(format!(
+                "overburning {} blocks past the disc's capacity; the drive may refuse or the end may not read back",
+                used - plan.free
+            ));
+        }
         let excl = self.transport_mut().exclusive(true).unwrap_or(false);
         let r = if plan.tao { self.cd_tao(layout, &plan, opts, ctx) } else { self.cd_sao(layout, &plan, opts, ctx) };
         if excl {

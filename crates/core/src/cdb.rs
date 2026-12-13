@@ -31,6 +31,7 @@ pub mod op {
     pub const SET_STREAMING: u8 = 0xB6;
     pub const READ_12: u8 = 0xA8;
     pub const READ_DISC_STRUCTURE: u8 = 0xAD;
+    pub const SEND_DISC_STRUCTURE: u8 = 0xBF;
     pub const READ_CD: u8 = 0xBE;
     pub const READ_SUB_CHANNEL: u8 = 0x42;
 }
@@ -160,6 +161,12 @@ pub fn read_disc_structure(media: u8, addr: u32, layer: u8, format: u8, alloc: u
     let v = addr.to_be_bytes();
     let a = be16(alloc);
     [op::READ_DISC_STRUCTURE, media & 0x0F, v[0], v[1], v[2], v[3], layer, format, a[0], a[1], 0, 0]
+}
+
+/// SEND DISC STRUCTURE (BFh), DVD media type, `len` bytes of parameter data.
+pub fn send_disc_structure(format: u8, len: u16) -> [u8; 12] {
+    let l = be16(len);
+    [op::SEND_DISC_STRUCTURE, 0, 0, 0, 0, 0, 0, format, l[0], l[1], 0, 0]
 }
 
 /// READ(10), 2048-byte blocks on data tracks.

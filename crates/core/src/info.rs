@@ -162,7 +162,8 @@ impl<T: ScsiTransport> Drive<T> {
         let mid = self.media_id(profile).ok().flatten();
         let physical = if fam == Family::Dvd { self.dvd_physical(0).ok() } else { None };
         let speeds = self.write_speeds().unwrap_or_default();
-        Ok(MediaReport { profile, disc, tracks, capacity, format_caps, toc, atip, mid, physical, speeds })
+        let layer = self.layer_boundary(profile).ok().flatten();
+        Ok(MediaReport { profile, disc, tracks, capacity, format_caps, toc, atip, mid, physical, speeds, layer })
     }
 }
 
@@ -178,6 +179,8 @@ pub struct MediaReport {
     pub mid: Option<MediaId>,
     pub physical: Option<DvdPhysical>,
     pub speeds: Vec<WriteSpeed>,
+    /// Double-layer DVD layer boundary.
+    pub layer: Option<crate::layer::LayerBoundary>,
 }
 
 impl MediaReport {
