@@ -98,16 +98,16 @@
     --stroke-control-bottom: rgb(255 255 255 / 0.54);
     --ink: #f1f2f6;
     --ink-2: #a9adbb;
-    --ink-3: #868a98;
+    --ink-3: #9094a2;                       /* raised from the spec value #868a98 (4.3:1) to reach 4.5:1 */
     --accent: #4cc2ff;
     --accent-hover: #47b1e8;
     --accent-press: #42a1d2;
     --accent-text: #6fcfff;
     --accent-tint: rgb(76 194 255 / 0.12);
     --on-accent: #00213b;
-    --danger: #ff6a5c;
-    --danger-hover: #ff8478;
-    --danger-tint: rgb(255 106 92 / 0.12);
+    --danger: #ff7b6e;                      /* spec #ff6a5c gave 4.4:1 on its own tint */
+    --danger-hover: #ff8f84;
+    --danger-tint: rgb(255 123 110 / 0.12);
     --on-danger: #2a0400;
     --ok: #6ccb5f;
     --ok-tint: rgb(108 203 95 / 0.14);
@@ -310,8 +310,8 @@ details > summary + * { margin-top: 8px; }
 .v-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--c); flex: none; }
 .v-cap { margin-left: auto; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .v-main { display: flex; align-items: baseline; min-width: 0; white-space: nowrap; }
-.v-fig { font: 300 var(--t-figure)/38px var(--font-display); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.v-fig.long { font: 400 var(--t-metric)/38px var(--font-display); }
+.v-fig { font: 300 var(--t-figure)/34px var(--font-display); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.v-fig.long { font: 400 var(--t-metric)/34px var(--font-display); }
 .v-fig.warn { color: var(--warn); }
 .v-fig.bad { color: var(--danger); }
 .v-unit { margin-left: 6px; font-size: 14px; color: var(--ink-2); flex: none; }
@@ -322,10 +322,9 @@ details > summary + * { margin-top: 8px; }
 .v-spark polyline { fill: none; stroke: var(--c); stroke-width: 1.5; vector-effect: non-scaling-stroke;
   stroke-linejoin: round; stroke-linecap: round; }
 .v-spark.idle polyline { stroke: var(--stroke-strong); }
-.v-bar { position: absolute; left: 14px; right: 14px; bottom: 10px; height: 4px; border-radius: 2px;
+.v-bar { position: absolute; left: 14px; right: 14px; bottom: 8px; height: 4px; border-radius: 2px;
   background: var(--neutral-tint); overflow: hidden; }
 .v-bar > div { height: 100%; width: 0; background: var(--c); border-radius: 2px; transition: width var(--t-slow) var(--ease-out); }
-#v-disc .v-sub { padding-bottom: 6px; }
 
 /* ================= drive rail ================= */
 .rail { display: flex; flex-direction: column; padding: 8px; overflow: hidden; }
