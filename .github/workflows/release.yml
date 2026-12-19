@@ -1,7 +1,7 @@
 # Windows installer, portable zip and update feed.
 # - Pull requests touching the app: build everything unsigned, upload as a CI artifact (nothing is published).
-# - Tag v*: same build, signed for the updater when the signing secrets exist, attached to a DRAFT
-#   GitHub release. Nothing reaches users until the draft is published by hand.
+# - Tag v*: same build, signed for the updater when the signing secrets exist, published as a
+#   GitHub release right away (owner's choice, Dec 2026: pushing the tag is the release).
 name: release
 on:
   push:
@@ -85,7 +85,7 @@ jobs:
           name: burno-release-windows-x64
           path: dist/*
 
-      - name: Draft release
+      - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         env:
@@ -93,5 +93,5 @@ jobs:
         run: |
           files=(dist/*.exe dist/*.zip dist/SHA256SUMS)
           [ -f dist/latest.json ] && files+=(dist/latest.json dist/*.sig)
-          gh release create "$GITHUB_REF_NAME" --draft --title "BurnO $GITHUB_REF_NAME" \
-            --notes "Draft built by CI. Real-drive checks: docs/hw-checklist.md." "${files[@]}"
+          gh release create "$GITHUB_REF_NAME" --title "BurnO $GITHUB_REF_NAME" \
+            --notes "Built by CI. Real-drive checks: docs/hw-checklist.md." "${files[@]}"
