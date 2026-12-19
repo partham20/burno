@@ -244,11 +244,28 @@ fn ucs2_bytes(v: &[u16]) -> Vec<u8> {
 /// Joliet identifier bytes (UCS-2 BE), files get ";1".
 pub fn joliet_ident(name: &str, dir: bool) -> Vec<u8> {
     let mut v = ucs2(name);
-    v.truncate(64);
+    if v.len() > 64 {
+        // Cut the base name, not the extension: players pick files by ".mp3", ".jpg" etc.
+        let ext = if dir { None } else { joliet_ext(&v) };
+        match ext {
+            Some(i) => {
+                let tail = v.split_off(i);
+                v.truncate(64 - tail.len());
+                v.extend(tail);
+            }
+            None => v.truncate(64),
+        }
+    }
     if !dir {
         v.extend(";1".encode_utf16());
     }
     ucs2_bytes(&v)
+}
+
+/// Index of the extension's dot, if the name has a short (1–16 char) extension after a non-empty base.
+fn joliet_ext(v: &[u16]) -> Option<usize> {
+    let i = v.iter().rposition(|&c| c == b'.' as u16)?;
+    (i > 0 && (2..=17).contains(&(v.len() - i))).then_some(i)
 }
 
 /// Make `ident` unique in `used` by replacing its tail with `~N`.
@@ -265,7 +282,15 @@ fn unique(ident: Vec<u8>, used: &mut HashSet<Vec<u8>>, joliet: bool, dir: bool) 
     };
     let ver = if dir { 0 } else { 2 };
     let body = &text[..text.len() - ver];
-    let dot = if joliet { None } else { body.iter().rposition(|&c| c == b'.' as u16) };
+    let dot = if joliet {
+        if dir {
+            None
+        } else {
+            joliet_ext(body)
+        }
+    } else {
+        body.iter().rposition(|&c| c == b'.' as u16)
+    };
     let (base, tail) = match dot {
         Some(i) => (&body[..i], &text[i..]),
         None => (body, &text[body.len()..]),
@@ -273,7 +298,7 @@ fn unique(ident: Vec<u8>, used: &mut HashSet<Vec<u8>>, joliet: bool, dir: bool) 
     for n in 1u32.. {
         let suf: Vec<u16> = format!("~{n}").encode_utf16().collect();
         let limit = if joliet {
-            64
+            64 - (tail.len() - ver)
         } else if dir {
             31
         } else {
@@ -858,6 +883,19 @@ mod tests {
         assert_eq!(primary_ident(".bashrc", false), "_BASHRC.;1");
         assert_eq!(primary_ident("Program Files", true), "PROGRAM_FILES");
         assert_eq!(primary_ident(&"x".repeat(50), false).len(), 30 + 2);
+        // Long names keep their extension.
+        let long = format!("{}.mp3", "x".repeat(80));
+        let j = joliet_ident(&long, false);
+        let t: String =
+            char::decode_utf16(j.chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]]))).map(|c| c.unwrap()).collect();
+        assert_eq!(t.len(), 66);
+        assert!(t.ends_with(".mp3;1"));
+        let mut used = HashSet::new();
+        let a = unique(joliet_ident(&long, false), &mut used, true, false);
+        let b = unique(joliet_ident(&format!("{}y.mp3", "x".repeat(80)), false), &mut used, true, false);
+        assert_ne!(a, b);
+        assert!(b.ends_with(&ucs2_bytes(&".mp3;1".encode_utf16().collect::<Vec<_>>())));
+        assert_eq!(b.len(), 132);
         assert_eq!(joliet_ident("a:b", false), vec![0, b'a', 0, b'_', 0, b'b', 0, b';', 0, b'1']);
         let mut used = HashSet::new();
         let a = unique(primary_ident("a-b.txt", false).into_bytes(), &mut used, false, false);
