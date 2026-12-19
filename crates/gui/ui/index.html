@@ -5,123 +5,331 @@
 <title>BurnO</title>
 <link rel="stylesheet" href="style.css">
 </head>
-<body>
-<header>
+<body data-tab="data">
+<svg class="sprite" aria-hidden="true" style="display:none" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-disc" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25"/><circle cx="8" cy="8" r="1.75"/></symbol>
+  <symbol id="i-drive" viewBox="0 0 16 16"><rect x="1.75" y="4.75" width="12.5" height="6.5" rx="1.5"/><path d="M4 8.75h4M11.75 8.75h.01"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13.25 8a5.25 5.25 0 1 1-1.54-3.71M13.25 2.5v3h-3"/></symbol>
+  <symbol id="i-open" viewBox="0 0 16 16"><path d="M1.75 12.25v-8.5h4l1.5 1.5h5v2M1.75 12.25l1.75-5h11l-1.75 5z"/></symbol>
+  <symbol id="i-save" viewBox="0 0 16 16"><path d="M2.75 2.75h8.5l2 2v8.5H2.75zM5 2.75v3.5h5v-3.5M5 13.25v-4h6v4"/></symbol>
+  <symbol id="i-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25"/><path d="M8 7.25v4M8 4.75h.01"/></symbol>
+  <symbol id="i-eject" viewBox="0 0 16 16"><path d="M8 3.25l4.75 5.5h-9.5zM3.25 12.25h9.5"/></symbol>
+  <symbol id="i-load" viewBox="0 0 16 16"><path d="M8 12.75l4.75-5.5h-9.5zM3.25 3.75h9.5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3.25v9.5M3.25 8h9.5"/></symbol>
+  <symbol id="i-folder-plus" viewBox="0 0 16 16"><path d="M1.75 12.25v-8.5h4l1.5 1.5h7v7zM8 7.5v3M6.5 9h3"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 16 16"><path d="M2.75 4.25h10.5M6.25 4.25v-1.5h3.5v1.5M4.25 4.25l.5 9h6.5l.5-9M6.75 7v3.5M9.25 7v3.5"/></symbol>
+  <symbol id="i-up" viewBox="0 0 16 16"><path d="M8 12.75v-9.5M4 7.25l4-4 4 4"/></symbol>
+  <symbol id="i-down" viewBox="0 0 16 16"><path d="M8 3.25v9.5M4 8.75l4 4 4-4"/></symbol>
+  <symbol id="i-x" viewBox="0 0 16 16"><path d="M3.75 3.75l8.5 8.5M12.25 3.75l-8.5 8.5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 16 16"><path d="M3.25 8.5l3 3 6.5-7"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 16 16"><path d="M3.75 6l4.25 4.25L12.25 6"/></symbol>
+  <symbol id="i-bulb" viewBox="0 0 16 16"><path d="M5.75 10.5a4.25 4.25 0 1 1 4.5 0v1.25h-4.5zM6.5 14h3"/></symbol>
+  <symbol id="i-gauge" viewBox="0 0 16 16"><path d="M2.25 11.5a6.25 6.25 0 1 1 11.5 0M8 9.5l2.75-3.5"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 16 16"><path d="M8 2.25l6 3-6 3-6-3zM2 8l6 3 6-3M2 10.75l6 3 6-3"/></symbol>
+  <symbol id="i-list" viewBox="0 0 16 16"><path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 16 16"><path d="M8 2.25l6.25 11h-12.5zM8 6.5v3.25M8 11.75h.01"/></symbol>
+  <symbol id="i-burn" viewBox="0 0 16 16"><path d="M8 14.25c-2.6 0-4.5-1.8-4.5-4.4 0-2 1.2-3.2 2.3-4.5.9-1.1 1.5-2.2 1.4-3.6 2.6 1.2 5.3 4 5.3 7.9 0 2.7-1.9 4.6-4.5 4.6z"/></symbol>
+  <symbol id="i-panel" viewBox="0 0 16 16"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5"/><path d="M10.25 2.75v10.5"/></symbol>
+  <symbol id="i-term" viewBox="0 0 16 16"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5"/><path d="M4.5 6.25l2 1.75-2 1.75M8.5 10h3"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25"/><path d="M8 4.5V8l2.25 1.5"/></symbol>
+  <symbol id="i-tag" viewBox="0 0 16 16"><path d="M2.25 2.25h5.5l6 6-5.5 5.5-6-6zM5.25 5.25h.01"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 16 16"><path d="M5.75 1.75v3M10.25 1.75v3M3.75 4.75h8.5v2.5a4.25 4.25 0 0 1-8.5 0zM8 11.5v2.75"/></symbol>
+  <symbol id="i-file" viewBox="0 0 16 16"><path d="M3.75 1.75h5.5l3 3v9.5h-8.5zM9.25 1.75v3h3"/></symbol>
+  <symbol id="i-arrow-right" viewBox="0 0 16 16"><path d="M3.25 8h9.5M8.75 4l4 4-4 4"/></symbol>
+</svg>
+
+<header class="topbar">
   <div class="brand"><span class="disc"></span>BurnO</div>
-  <label>Drives
-    <select id="source">
+  <div class="source-field" role="group" aria-label="Drive source">
+    <svg class="ic" aria-hidden="true"><use href="#i-drive"/></svg>
+    <select id="source" aria-label="Drive source">
       <option value="native">Real drives</option>
       <option value="mock">Simulated drives</option>
       <option value="virtual">Virtual drives (image files)</option>
     </select>
-  </label>
-  <input id="virt-specs" class="hidden" size="48" placeholder="dvd+r:C:\tmp\disc.img; image.iso">
-  <button id="refresh">Refresh</button>
-  <span class="grow"></span>
-  <button id="open-project">Open project</button>
-  <button id="save-project">Save project</button>
+    <input id="virt-specs" class="hidden" aria-label="Virtual drives" placeholder="dvd+r:C:\tmp\disc.img; image.iso">
+  </div>
+  <div class="top-actions">
+    <button id="refresh" class="btn icon" title="Refresh drives" aria-label="Refresh drives"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+    <button id="open-project" class="btn subtle" title="Open project" aria-label="Open project"><svg class="ic" aria-hidden="true"><use href="#i-open"/></svg><span>Open</span></button>
+    <button id="save-project" class="btn subtle" title="Save project" aria-label="Save project"><svg class="ic" aria-hidden="true"><use href="#i-save"/></svg><span>Save</span></button>
+  </div>
 </header>
 
+<nav id="tabs" role="tablist" aria-label="Tasks">
+  <button id="tabbtn-data" data-tab="data" data-label="Data" class="on" role="tab" aria-selected="true" aria-controls="tab-data" tabindex="0">Data</button>
+  <button id="tabbtn-audio" data-tab="audio" data-label="Audio CD" role="tab" aria-selected="false" aria-controls="tab-audio" tabindex="-1">Audio CD</button>
+  <button id="tabbtn-image" data-tab="image" data-label="Image" role="tab" aria-selected="false" aria-controls="tab-image" tabindex="-1">Image</button>
+  <button id="tabbtn-copy" data-tab="copy" data-label="Copy" role="tab" aria-selected="false" aria-controls="tab-copy" tabindex="-1">Copy</button>
+  <button id="tabbtn-read" data-tab="read" data-label="Read / Rip" role="tab" aria-selected="false" aria-controls="tab-read" tabindex="-1">Read / Rip</button>
+  <button id="tabbtn-scan" data-tab="scan" data-label="Scan" role="tab" aria-selected="false" aria-controls="tab-scan" tabindex="-1">Scan</button>
+  <button id="tabbtn-erase" data-tab="erase" data-label="Erase" role="tab" aria-selected="false" aria-controls="tab-erase" tabindex="-1">Erase</button>
+  <button id="tabbtn-tools" data-tab="tools" data-label="Tools" role="tab" aria-selected="false" aria-controls="tab-tools" tabindex="-1">Tools</button>
+  <span class="grow"></span>
+  <button id="details-toggle" class="btn icon" title="Show or hide details" aria-label="Details pane" aria-pressed="true"><svg class="ic" aria-hidden="true"><use href="#i-panel"/></svg></button>
+</nav>
+
+<section class="vitals" aria-label="Status" aria-live="off">
+  <div class="vital" id="v-drive" style="--c: var(--m-drive)">
+    <div class="v-head"><span class="v-dot"></span><span class="v-label">Drive</span><span class="v-cap"></span></div>
+    <div class="v-main"><span class="v-fig">—</span><span class="v-unit"></span></div>
+    <div class="v-sub"></div>
+  </div>
+  <div class="vital" id="v-disc" style="--c: var(--m-disc)">
+    <div class="v-head"><span class="v-dot"></span><span class="v-label">Disc</span><span class="v-cap"></span></div>
+    <div class="v-main"><span class="v-fig">—</span><span class="v-unit"></span></div>
+    <div class="v-sub"></div>
+    <div class="v-bar"><div></div></div>
+  </div>
+  <div class="vital" id="v-speed" style="--c: var(--m-speed)">
+    <div class="v-head"><span class="v-dot"></span><span class="v-label">Speed</span><span class="v-cap"></span></div>
+    <div class="v-main"><span class="v-fig">—</span><span class="v-unit"></span></div>
+    <div class="v-sub"></div>
+    <svg class="v-spark" viewBox="0 0 120 36" preserveAspectRatio="none" aria-hidden="true"><polyline points="0,34 120,34"/></svg>
+  </div>
+  <div class="vital" id="v-buffer" style="--c: var(--m-buffer)">
+    <div class="v-head"><span class="v-dot"></span><span class="v-label">Buffer</span><span class="v-cap"></span></div>
+    <div class="v-main"><span class="v-fig">—</span><span class="v-unit"></span></div>
+    <div class="v-sub"></div>
+    <svg class="v-spark" viewBox="0 0 120 36" preserveAspectRatio="none" aria-hidden="true"><polyline points="0,34 120,34"/></svg>
+  </div>
+  <div class="vital" id="v-queue" style="--c: var(--m-queue)">
+    <div class="v-head"><span class="v-dot"></span><span class="v-label">Queue</span><span class="v-cap"></span></div>
+    <div class="v-main"><span class="v-fig">0</span><span class="v-unit">active</span></div>
+    <div class="v-sub">Nothing queued</div>
+  </div>
+</section>
+
 <main>
-  <aside>
-    <h3>Drives</h3>
-    <div id="drives" class="list"></div>
-    <div class="row">
-      <button data-quick="media">Disc info</button>
-      <button data-quick="info">Drive info</button>
-      <button data-quick="eject">Eject</button>
-      <button data-quick="load">Close tray</button>
+  <aside class="rail">
+    <h3 class="rail-title">Drives <span class="count" id="drive-count"></span></h3>
+    <div id="drives" class="list drives" role="listbox" aria-label="Drives"></div>
+    <div class="quick" role="group" aria-label="Drive actions">
+      <button data-quick="media" class="btn"><svg class="ic" aria-hidden="true"><use href="#i-disc"/></svg>Disc info</button>
+      <button data-quick="info" class="btn"><svg class="ic" aria-hidden="true"><use href="#i-info"/></svg>Drive info</button>
+      <button data-quick="eject" class="btn"><svg class="ic" aria-hidden="true"><use href="#i-eject"/></svg>Eject</button>
+      <button data-quick="load" class="btn"><svg class="ic" aria-hidden="true"><use href="#i-load"/></svg>Close tray</button>
     </div>
-    <pre id="media" class="report"></pre>
   </aside>
 
   <section class="work">
-    <nav id="tabs">
-      <button data-tab="data" class="on">Data</button>
-      <button data-tab="audio">Audio CD</button>
-      <button data-tab="image">Image</button>
-      <button data-tab="copy">Copy</button>
-      <button data-tab="read">Read / Rip</button>
-      <button data-tab="scan">Scan</button>
-      <button data-tab="erase">Erase</button>
-      <button data-tab="tools">Tools</button>
-    </nav>
+    <div class="content">
 
-    <div class="tab on" id="tab-data">
-      <div class="drop" data-drop="data">
-        <div id="data-list" class="list files"></div>
-        <p class="hint">Drop files and folders here</p>
-      </div>
-      <div class="row">
-        <button id="data-add-files">Add files</button>
-        <button id="data-add-folder">Add folder</button>
-        <button id="data-clear">Clear</button>
-      </div>
-      <div class="grid">
-        <label>Volume label <input id="data-label" maxlength="32"></label>
-        <label>File system
-          <select id="data-udf">
-            <option value="">ISO 9660 + Joliet</option>
-            <option value="1.02">+ UDF 1.02</option>
-            <option value="2.01">+ UDF 2.01</option>
-            <option value="2.50">+ UDF 2.50</option>
-            <option value="2.60">+ UDF 2.60</option>
-          </select>
-        </label>
-        <label>Video disc
-          <select id="data-video">
-            <option value="">No</option>
-            <option value="dvd">DVD-Video (VIDEO_TS)</option>
-            <option value="bd">BD-Video (BDMV)</option>
-          </select>
-        </label>
-        <label class="check"><input type="checkbox" id="data-multisession"> Leave disc open (multisession)</label>
-        <label class="check"><input type="checkbox" id="data-keep-folder"> Keep the folder itself at the root</label>
-        <label class="check"><input type="checkbox" id="data-no-joliet"> No Joliet names</label>
-      </div>
-      <details>
-        <summary>Bootable disc</summary>
-        <div class="grid">
-          <label>BIOS boot image (path on disc) <input id="data-boot" placeholder="isolinux/isolinux.bin"></label>
-          <label>UEFI boot image (path on disc) <input id="data-efi" placeholder="boot/efiboot.img"></label>
+      <div class="tab on" id="tab-data" role="tabpanel" aria-labelledby="tabbtn-data">
+        <div class="tab-head">
+          <h2>Data project</h2><span class="t-count" id="data-count"></span><span class="grow"></span>
+          <button id="data-clear" class="btn subtle"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg>Clear</button>
         </div>
-      </details>
+        <div class="drop" data-drop="data">
+          <div id="data-list" class="list files"></div>
+          <p class="hint"><svg class="ic lg" aria-hidden="true"><use href="#i-folder-plus"/></svg><span>Drop files and folders here</span></p>
+        </div>
+        <div class="row">
+          <button id="data-add-files" class="btn"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>Add files</button>
+          <button id="data-add-folder" class="btn"><svg class="ic" aria-hidden="true"><use href="#i-folder-plus"/></svg>Add folder</button>
+        </div>
+        <div class="grid">
+          <label>Volume label <input id="data-label" maxlength="32"></label>
+          <label>File system
+            <select id="data-udf">
+              <option value="">ISO 9660 + Joliet</option>
+              <option value="1.02">+ UDF 1.02</option>
+              <option value="2.01">+ UDF 2.01</option>
+              <option value="2.50">+ UDF 2.50</option>
+              <option value="2.60">+ UDF 2.60</option>
+            </select>
+          </label>
+          <label>Video disc
+            <select id="data-video">
+              <option value="">No</option>
+              <option value="dvd">DVD-Video (VIDEO_TS)</option>
+              <option value="bd">BD-Video (BDMV)</option>
+            </select>
+          </label>
+          <label class="check"><input type="checkbox" id="data-multisession"> Leave disc open (multisession)</label>
+          <label class="check"><input type="checkbox" id="data-keep-folder"> Keep the folder itself at the root</label>
+          <label class="check"><input type="checkbox" id="data-no-joliet"> No Joliet names</label>
+        </div>
+        <details>
+          <summary>Bootable disc</summary>
+          <div class="grid">
+            <label>BIOS boot image (path on disc) <input id="data-boot" placeholder="isolinux/isolinux.bin"></label>
+            <label>UEFI boot image (path on disc) <input id="data-efi" placeholder="boot/efiboot.img"></label>
+          </div>
+        </details>
+      </div>
+
+      <div class="tab" id="tab-audio" role="tabpanel" aria-labelledby="tabbtn-audio">
+        <div class="tab-head">
+          <h2>Audio CD</h2><span class="t-count" id="audio-count"></span><span class="grow"></span>
+          <button id="audio-clear" class="btn subtle"><svg class="ic" aria-hidden="true"><use href="#i-trash"/></svg>Clear</button>
+        </div>
+        <div class="drop" data-drop="audio">
+          <div id="audio-list" class="list files"></div>
+          <p class="hint"><svg class="ic lg" aria-hidden="true"><use href="#i-folder-plus"/></svg><span>Drop WAV, FLAC, MP3 or Ogg files here, one track each</span></p>
+        </div>
+        <div class="row">
+          <button id="audio-add" class="btn"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>Add tracks</button>
+        </div>
+        <div class="grid">
+          <label>Gap between tracks (s) <input id="audio-gap" type="number" min="0" max="10" step="0.5" value="2"></label>
+          <label class="check"><input type="checkbox" id="audio-cdtext"> CD-Text from tags</label>
+          <label>Album title <input id="audio-title"></label>
+          <label>Album artist <input id="audio-performer"></label>
+          <label>Catalog number (MCN) <input id="audio-mcn" maxlength="13"></label>
+        </div>
+      </div>
+
+      <div class="tab" id="tab-image" role="tabpanel" aria-labelledby="tabbtn-image">
+        <div class="tab-head">
+          <h2>Burn an image</h2><span class="grow"></span>
+          <button id="image-browse" class="btn"><svg class="ic" aria-hidden="true"><use href="#i-open"/></svg>Choose image</button>
+        </div>
+        <div class="drop" data-drop="image">
+          <div class="file-row">
+            <span class="f-tile"><svg class="ic lg" aria-hidden="true"><use href="#i-file"/></svg></span>
+            <p id="image-path" class="path">No image chosen</p>
+          </div>
+          <p class="hint"><svg class="ic lg" aria-hidden="true"><use href="#i-file"/></svg><span>Drop an ISO, IMG, CUE, NRG, MDS or CCD file here</span></p>
+        </div>
+      </div>
+
+      <div class="tab" id="tab-copy" role="tabpanel" aria-labelledby="tabbtn-copy">
+        <div class="tab-head"><h2>Copy a disc</h2></div>
+        <div class="flow">
+          <label>From <select id="copy-from" class="drive-select"></select></label>
+          <svg class="ic lg flow-arrow" aria-hidden="true"><use href="#i-arrow-right"/></svg>
+          <label>To <select id="copy-to" class="drive-select"></select></label>
+        </div>
+        <div class="grid">
+          <label>Write speed <input id="copy-speed" type="number" min="1" step="1" placeholder="max"></label>
+          <label>Keep the image at <input id="copy-keep" placeholder="(temporary)"></label>
+        </div>
+        <div class="row end"><button class="primary" id="copy-go"><svg class="ic" aria-hidden="true"><use href="#i-disc"/></svg>Copy disc</button></div>
+      </div>
+
+      <div class="tab" id="tab-read" role="tabpanel" aria-labelledby="tabbtn-read">
+        <div class="tab-head"><h2>Read and rip</h2><span class="caption">Uses the highlighted drive</span></div>
+        <div class="section">
+          <span class="tile" style="--c: var(--m-disc)"><svg class="ic lg" aria-hidden="true"><use href="#i-disc"/></svg></span>
+          <div class="s-text"><h4>Data disc to ISO</h4><p class="s-desc">Save a data disc as an ISO file.</p></div>
+          <div class="s-body">
+            <div class="grid">
+              <div class="field-row"><label>Save as <input id="read-out"></label><button id="read-browse" class="btn">Choose file</button></div>
+              <label class="check"><input type="checkbox" id="read-skip"> Zero-fill unreadable blocks</label>
+            </div>
+            <div class="row end"><button class="primary" id="read-go"><svg class="ic" aria-hidden="true"><use href="#i-down"/></svg>Read</button></div>
+          </div>
+        </div>
+        <div class="section">
+          <span class="tile" style="--c: var(--m-drive)"><svg class="ic lg" aria-hidden="true"><use href="#i-layers"/></svg></span>
+          <div class="s-text"><h4>CD image (BIN/CUE, CCD, MDS, NRG)</h4><p class="s-desc">Raw CD image; the file extension picks the format.</p></div>
+          <div class="s-body">
+            <div class="grid">
+              <div class="field-row"><label>Save as <input id="dump-out" placeholder="disc.cue"></label><button id="dump-browse" class="btn">Choose file</button></div>
+              <label class="check"><input type="checkbox" id="dump-sub"> Raw sub-channel</label>
+            </div>
+            <div class="row end"><button class="primary" id="dump-go"><svg class="ic" aria-hidden="true"><use href="#i-down"/></svg>Dump</button></div>
+          </div>
+        </div>
+        <div class="section">
+          <span class="tile" style="--c: var(--m-queue)"><svg class="ic lg" aria-hidden="true"><use href="#i-list"/></svg></span>
+          <div class="s-text"><h4>Audio CD to files</h4><p class="s-desc">Rip tracks to FLAC or WAV.</p></div>
+          <div class="s-body">
+            <div class="grid">
+              <div class="field-row"><label>Folder <input id="rip-dir"></label><button id="rip-browse" class="btn">Choose folder</button></div>
+              <label>Format <select id="rip-format"><option>flac</option><option>wav</option></select></label>
+              <label>Tracks <input id="rip-tracks" placeholder="all, or 1,3,5"></label>
+              <label>Read offset <input id="rip-offset" value="auto"></label>
+              <label class="check"><input type="checkbox" id="rip-ar" checked> Check AccurateRip</label>
+            </div>
+            <div class="row end"><button class="primary" id="rip-go"><svg class="ic" aria-hidden="true"><use href="#i-down"/></svg>Rip</button></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab" id="tab-scan" role="tabpanel" aria-labelledby="tabbtn-scan">
+        <div class="tab-head">
+          <h2>Quality scan</h2><span class="grow"></span>
+          <button class="primary" id="scan-go"><svg class="ic" aria-hidden="true"><use href="#i-gauge"/></svg>Scan disc</button>
+        </div>
+        <div class="grid">
+          <label>Read speed <input id="scan-speed" type="number" min="1" step="1" placeholder="max"></label>
+          <label class="check"><input type="checkbox" id="scan-noc2"> No C2 pointers (CD)</label>
+        </div>
+        <canvas id="scan-chart" width="900" height="300"></canvas>
+        <p class="legend"><span><span class="sw speed"></span>read speed (x)</span><span><span class="sw c2"></span>C2 sectors per second</span><span><span class="sw bad"></span>unreadable</span></p>
+        <pre id="scan-summary" class="report"></pre>
+      </div>
+
+      <div class="tab" id="tab-erase" role="tabpanel" aria-labelledby="tabbtn-erase">
+        <div class="tab-head"><h2>Erase or format</h2></div>
+        <div class="infobar danger-zone">
+          <span class="tile" style="--c: var(--danger)"><svg class="ic lg" aria-hidden="true"><use href="#i-warn"/></svg></span>
+          <div class="dz-body">
+            <p>Erase a CD-RW or DVD-RW, or format a DVD+RW, DVD-RAM or BD-RE. <strong>Everything on the disc is lost.</strong></p>
+            <label class="check"><input type="checkbox" id="erase-full"> Full (slow)</label>
+            <div class="row"><button class="danger" id="erase-go"><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg>Erase</button><button class="danger" id="format-go"><svg class="ic" aria-hidden="true"><use href="#i-warn"/></svg>Format</button></div>
+            <p class="caption">Works on the highlighted drive. You are asked to confirm.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab" id="tab-tools" role="tabpanel" aria-labelledby="tabbtn-tools">
+        <div class="tab-head"><h2>Tools</h2></div>
+        <div class="section">
+          <span class="tile" style="--c: var(--m-buffer)"><svg class="ic lg" aria-hidden="true"><use href="#i-check"/></svg></span>
+          <div class="s-text"><h4>Verify disc against an image</h4><p class="s-desc">Compares the disc in the highlighted drive with an image file.</p></div>
+          <div class="s-body">
+            <div class="row"><input id="verify-image" class="flex" aria-label="Image file" placeholder="image file"><button id="verify-browse" class="btn">Choose</button><button id="verify-go" class="btn">Verify</button></div>
+          </div>
+        </div>
+        <div class="section">
+          <span class="tile" style="--c: var(--m-queue)"><svg class="ic lg" aria-hidden="true"><use href="#i-tag"/></svg></span>
+          <div class="s-text"><h4>Checksums</h4><p class="s-desc">Hashes of the disc or of any file; results go to the log.</p></div>
+          <div class="s-body">
+            <div class="row"><button id="hash-disc" class="btn">Hash the disc</button><button id="hash-file" class="btn">Hash a file…</button></div>
+          </div>
+        </div>
+        <div class="section">
+          <span class="tile" style="--c: var(--m-drive)"><svg class="ic lg" aria-hidden="true"><use href="#i-refresh"/></svg></span>
+          <div class="s-text"><h4>Convert a CD image</h4><p class="s-desc">Between CUE, CCD, MDS, NRG and ISO.</p></div>
+          <div class="s-body">
+            <div class="row">
+              <span class="pair"><input id="conv-in" class="flex" aria-label="Input image" placeholder="input"><button id="conv-in-browse" class="btn icon" aria-label="Choose input" title="Choose input"><svg class="ic" aria-hidden="true"><use href="#i-open"/></svg></button></span>
+              <svg class="ic flow-arrow" aria-hidden="true"><use href="#i-arrow-right"/></svg>
+              <span class="pair"><input id="conv-out" class="flex" aria-label="Output image" placeholder="output (.cue .ccd .mds .nrg .iso)"><button id="conv-out-browse" class="btn icon" aria-label="Choose output" title="Choose output"><svg class="ic" aria-hidden="true"><use href="#i-open"/></svg></button></span>
+              <button id="conv-go" class="btn">Convert</button>
+            </div>
+          </div>
+        </div>
+        <div class="section">
+          <span class="tile" style="--c: var(--m-disc)"><svg class="ic lg" aria-hidden="true"><use href="#i-disc"/></svg></span>
+          <div class="s-text"><h4>Make an ISO from the Data project</h4><p class="s-desc">Uses the files and settings on the Data tab.</p></div>
+          <div class="s-body">
+            <div class="row"><button id="mkiso-go" class="btn">Save as ISO…</button></div>
+          </div>
+        </div>
+        <div class="section">
+          <span class="tile" style="--c: var(--m-speed)"><svg class="ic lg" aria-hidden="true"><use href="#i-info"/></svg></span>
+          <div class="s-text"><h4>Updates</h4><p class="s-desc" id="upd-ver"></p></div>
+          <div class="s-body">
+            <div class="row"><button id="upd-check" class="btn">Check for updates</button><button id="upd-install" class="primary hidden">Install and restart</button></div>
+            <p id="upd-msg" class="muted caption"></p>
+          </div>
+        </div>
+      </div>
+
     </div>
 
-    <div class="tab" id="tab-audio">
-      <div class="drop" data-drop="audio">
-        <div id="audio-list" class="list files"></div>
-        <p class="hint">Drop WAV, FLAC, MP3 or Ogg files here, one track each</p>
-      </div>
-      <div class="row">
-        <button id="audio-add">Add tracks</button>
-        <button id="audio-clear">Clear</button>
-      </div>
-      <div class="grid">
-        <label>Gap between tracks (s) <input id="audio-gap" type="number" min="0" max="10" step="0.5" value="2"></label>
-        <label class="check"><input type="checkbox" id="audio-cdtext"> CD-Text from tags</label>
-        <label>Album title <input id="audio-title"></label>
-        <label>Album artist <input id="audio-performer"></label>
-        <label>Catalog number (MCN) <input id="audio-mcn" maxlength="13"></label>
-      </div>
-    </div>
-
-    <div class="tab" id="tab-image">
-      <div class="drop" data-drop="image">
-        <p id="image-path" class="path">No image chosen</p>
-        <p class="hint">Drop an ISO, IMG, CUE, NRG, MDS or CCD file here</p>
-      </div>
-      <div class="row"><button id="image-browse">Choose image</button></div>
-    </div>
-
-    <div id="burn-settings" class="panel">
-      <div class="grid">
-        <label>Write speed <select id="burn-speed"><option value="">Maximum</option></select></label>
+    <div id="burn-settings" class="panel action">
+      <div class="burn-opts">
+        <label class="speed">Write speed <select id="burn-speed"><option value="">Maximum</option></select></label>
         <label class="check"><input type="checkbox" id="burn-verify" checked> Verify after burning</label>
         <label class="check"><input type="checkbox" id="burn-test"> Simulate (laser off)</label>
         <label class="check"><input type="checkbox" id="burn-tao"> Track-at-once / incremental</label>
       </div>
-      <details>
+      <details class="advanced">
         <summary>Advanced</summary>
         <div class="grid">
           <label class="check"><input type="checkbox" id="burn-no-opc"> Skip power calibration</label>
@@ -130,83 +338,101 @@
           <label>DVD+R DL layer break (blocks) <input id="burn-layer" type="number" min="0" step="16"></label>
         </div>
       </details>
-      <p class="cmd" id="burn-cmd"></p>
-      <div class="row"><button class="primary" id="burn-go">Burn</button></div>
-    </div>
-
-    <div class="tab" id="tab-copy">
-      <div class="grid">
-        <label>From <select id="copy-from" class="drive-select"></select></label>
-        <label>To <select id="copy-to" class="drive-select"></select></label>
-        <label>Write speed <input id="copy-speed" type="number" min="1" step="1" placeholder="max"></label>
-        <label>Keep the image at <input id="copy-keep" placeholder="(temporary)"></label>
+      <div class="action-row">
+        <div class="cmd-box"><svg class="ic" aria-hidden="true"><use href="#i-term"/></svg><p class="cmd" id="burn-cmd"></p></div>
+        <span class="target" id="burn-target"></span>
+        <button class="primary" id="burn-go"><svg class="ic" aria-hidden="true"><use href="#i-burn"/></svg>Burn</button>
       </div>
-      <div class="row"><button class="primary" id="copy-go">Copy disc</button></div>
-    </div>
-
-    <div class="tab" id="tab-read">
-      <h4>Data disc to ISO</h4>
-      <div class="grid">
-        <label>Save as <input id="read-out"></label>
-        <label class="check"><input type="checkbox" id="read-skip"> Zero-fill unreadable blocks</label>
-      </div>
-      <div class="row"><button id="read-browse">Choose file</button><button class="primary" id="read-go">Read</button></div>
-      <h4>CD image (BIN/CUE, CCD, MDS, NRG)</h4>
-      <div class="grid">
-        <label>Save as <input id="dump-out" placeholder="disc.cue"></label>
-        <label class="check"><input type="checkbox" id="dump-sub"> Raw sub-channel</label>
-      </div>
-      <div class="row"><button id="dump-browse">Choose file</button><button class="primary" id="dump-go">Dump</button></div>
-      <h4>Audio CD to files</h4>
-      <div class="grid">
-        <label>Folder <input id="rip-dir"></label>
-        <label>Format <select id="rip-format"><option>flac</option><option>wav</option></select></label>
-        <label>Tracks <input id="rip-tracks" placeholder="all, or 1,3,5"></label>
-        <label>Read offset <input id="rip-offset" value="auto"></label>
-        <label class="check"><input type="checkbox" id="rip-ar" checked> Check AccurateRip</label>
-      </div>
-      <div class="row"><button id="rip-browse">Choose folder</button><button class="primary" id="rip-go">Rip</button></div>
-    </div>
-
-    <div class="tab" id="tab-scan">
-      <div class="grid">
-        <label>Read speed <input id="scan-speed" type="number" min="1" step="1" placeholder="max"></label>
-        <label class="check"><input type="checkbox" id="scan-noc2"> No C2 pointers (CD)</label>
-      </div>
-      <div class="row"><button class="primary" id="scan-go">Scan disc</button></div>
-      <canvas id="scan-chart" width="900" height="300"></canvas>
-      <p class="legend"><span class="sw speed"></span>read speed (x) <span class="sw c2"></span>C2 sectors per second <span class="sw bad"></span>unreadable</p>
-      <pre id="scan-summary" class="report"></pre>
-    </div>
-
-    <div class="tab" id="tab-erase">
-      <p>Erase a CD-RW or DVD-RW, or format a DVD+RW, DVD-RAM or BD-RE. Everything on the disc is lost.</p>
-      <label class="check"><input type="checkbox" id="erase-full"> Full (slow)</label>
-      <div class="row"><button class="danger" id="erase-go">Erase</button><button class="danger" id="format-go">Format</button></div>
-    </div>
-
-    <div class="tab" id="tab-tools">
-      <h4>Verify disc against an image</h4>
-      <div class="row"><input id="verify-image" size="50"><button id="verify-browse">Choose</button><button id="verify-go">Verify</button></div>
-      <h4>Checksums</h4>
-      <div class="row"><button id="hash-disc">Hash the disc</button><button id="hash-file">Hash a file…</button></div>
-      <h4>Convert a CD image</h4>
-      <div class="row"><input id="conv-in" size="30" placeholder="input"><button id="conv-in-browse">…</button>
-        <input id="conv-out" size="30" placeholder="output (.cue .ccd .mds .nrg .iso)"><button id="conv-out-browse">…</button><button id="conv-go">Convert</button></div>
-      <h4>Make an ISO from the Data project</h4>
-      <div class="row"><button id="mkiso-go">Save as ISO…</button></div>
-      <h4>Updates</h4>
-      <div class="row"><span id="upd-ver"></span><button id="upd-check">Check for updates</button><button id="upd-install" class="hidden">Install and restart</button></div>
-      <div class="row"><span id="upd-msg" class="muted"></span></div>
     </div>
   </section>
+
+  <aside class="details" aria-label="Details">
+    <div class="d-head">
+      <svg class="ic xl" id="report-icon" aria-hidden="true"><use href="#i-disc"/></svg>
+      <h2 id="report-title">Disc</h2>
+      <button id="details-close" class="btn icon" aria-label="Close details" title="Close"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </div>
+    <details class="tips" id="tips" open>
+      <summary><svg class="ic" aria-hidden="true"><use href="#i-bulb"/></svg>Tips</summary>
+      <ul data-tip="data">
+        <li>Drop files and folders on the list, or use Add files / Add folder.</li>
+        <li>Tick several drives on the left to burn the same disc on each at once.</li>
+        <li>The line next to Burn is the exact <code>burno</code> command; it also goes to the log.</li>
+        <li>"Simulate" runs the burn with the laser off and does not ask for confirmation.</li>
+        <li>Drop a <code>.burno</code> file anywhere to open a saved project.</li>
+      </ul>
+      <ul data-tip="audio">
+        <li>One file is one track: WAV, FLAC, MP3 or Ogg.</li>
+        <li>Use the arrows on a row to change the track order.</li>
+        <li>"CD-Text from tags" writes titles from the files' tags; album title and artist are set here.</li>
+        <li>The catalog number (MCN) is 13 digits and optional.</li>
+      </ul>
+      <ul data-tip="image">
+        <li>Accepts ISO, IMG, CUE, NRG, MDS and CCD images.</li>
+        <li>Drop the image here or use Choose image.</li>
+        <li>Tick several drives on the left to burn the image on each at once.</li>
+        <li>Press Disc info first so the speed list shows what this disc supports.</li>
+      </ul>
+      <ul data-tip="copy">
+        <li>Pick the drive to read from and the drive to write to.</li>
+        <li>Leave Write speed empty for the maximum.</li>
+        <li>Fill in "Keep the image at" to keep the image file that the copy makes.</li>
+      </ul>
+      <ul data-tip="read">
+        <li>All three read from the highlighted drive in the list on the left.</li>
+        <li>"Zero-fill unreadable blocks" keeps reading past damaged sectors.</li>
+        <li>Tracks: leave empty for all, or list them like 1,3,5.</li>
+        <li>Read offset "auto" lets BurnO choose; AccurateRip checks the rip against other people's results.</li>
+      </ul>
+      <ul data-tip="scan">
+        <li>Reads the whole disc in the highlighted drive and charts the result.</li>
+        <li>Line: read speed. Bars: C2 errors per second. Red bands: unreadable areas.</li>
+        <li>Tick "No C2 pointers" if the drive cannot report C2 errors on CDs.</li>
+        <li>A lower read speed can give a steadier scan.</li>
+      </ul>
+      <ul data-tip="erase">
+        <li>Erase is for CD-RW and DVD-RW. Format is for DVD+RW, DVD-RAM and BD-RE.</li>
+        <li>"Full" wipes the whole disc and takes much longer.</li>
+        <li>You are asked to confirm before anything is erased.</li>
+      </ul>
+      <ul data-tip="tools">
+        <li>Verify and "Hash the disc" use the highlighted drive.</li>
+        <li>Results are printed in the log at the bottom.</li>
+        <li>"Save as ISO" builds the Data tab's project into a file instead of burning it.</li>
+        <li>Updates install only when the queue is empty.</li>
+      </ul>
+    </details>
+    <div id="report-rows" class="spec-rows"></div>
+    <details class="raw" id="raw-report">
+      <summary>Raw report</summary>
+      <pre id="media" class="report"></pre>
+    </details>
+  </aside>
 </main>
 
-<footer>
-  <div id="queue" class="list"></div>
-  <div class="log-head"><span>Log</span><button id="clear-done">Clear finished</button><button id="clear-log">Clear log</button></div>
-  <pre id="log"></pre>
+<footer class="dock">
+  <section class="pane queue-pane" aria-label="Queue">
+    <div class="pane-head"><svg class="ic" aria-hidden="true"><use href="#i-list"/></svg><span class="p-title">Queue</span><span class="count" id="queue-count"></span>
+      <span class="grow"></span><button id="clear-done" class="btn subtle sm">Clear finished</button></div>
+    <div id="queue" class="list"></div>
+  </section>
+  <section class="pane log-pane" aria-label="Log">
+    <div class="log-head pane-head"><svg class="ic" aria-hidden="true"><use href="#i-term"/></svg><span class="p-title">Log</span>
+      <span class="grow"></span><button id="clear-log" class="btn subtle sm">Clear log</button>
+      <button id="dock-toggle" class="btn icon sm" aria-label="Collapse queue and log" aria-pressed="false" title="Collapse"><svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></button></div>
+    <pre id="log" role="log" aria-live="off"></pre>
+  </section>
 </footer>
+
+<div class="statusbar" role="status">
+  <span class="pill" id="sb-version"></span>
+  <span class="pill" id="sb-drives"></span>
+  <span class="pill" id="sb-ticked"></span>
+  <span class="pill warn hidden" id="sb-source"></span>
+  <button class="pill link hidden" id="sb-update">Update available</button>
+  <span class="grow"></span>
+  <span class="pill live" id="sb-queue" data-state="idle"><span class="dot"></span><span class="txt">Idle</span></span>
+</div>
 <script src="app.js"></script>
 </body>
 </html>
