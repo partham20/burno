@@ -21,3 +21,4 @@ Branch `ui-argus-redesign`. Goal: redo the desktop UI (`crates/gui/ui`) using Ar
 - Tab buttons got ids `tabbtn-*` for `aria-labelledby`; image drop zone wraps `#image-path` in `.file-row` with an `i-file` tile.
 - Uses `:has()` (source field width, burn-panel row) and a container query (copy-flow arrow); both degrade harmlessly where unsupported.
 
+- 2026-12-19: PR #21 opened. Live preview page (mock backend) made for the owner. Waiting on his review; no merge without his yes.
