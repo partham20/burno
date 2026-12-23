@@ -230,3 +230,15 @@ medium (type + MID if known), Windows version, admin or not, and attach the `--t
 | 4 | Audio CD SAO + CD-Text, then rip it with C2 | plays in a CD player; rip matches AccurateRip | ☐ |
 | 5 | Run while Music.app or Finder burn is using the drive | "in use by another app" | ☐ |
 | 6 | Unplug the USB drive during a read | transport error, no hang, app still responsive | ☐ |
+
+## Review fixes (Dec 2026)
+Code review against MMC found these; all are covered by simulator tests, none by a real drive yet.
+| # | Test | Expected | Result |
+|---|---|---|---|
+| 1 | `burno burn E: game.cue --incremental` (Mode 1 track with INDEX 00) on a blank CD-R | disc mounts; `burno media` track 1 start = 0; no 150-block shift | ☐ |
+| 2 | Audio CD in TAO (`--incremental`), 3 tracks | 2-second gaps only (no 4 s), plays normally | ☐ |
+| 3 | Press the eject button during a DVD+R burn | tray stays shut; unlocks after the burn (and after a cancelled one) | ☐ |
+| 4 | Audio CD SAO with `--mcn` | drive accepts the cue sheet; `burno media` / another tool shows the MCN | ☐ |
+| 5 | `--speed 4` on a blank DVD+R, `--trace` | `B6` accepted; burn runs at ~4x to the end of the disc, not only at the start | ☐ |
+| 6 | Two SAO CD burns in a row without power-cycling the drive | second plan starts at LBA 0 | ☐ |
+| 7 | DVD-RW quick-formatted (restricted overwrite), burn, read in another drive | readable elsewhere (if not: CLOSE SESSION after the burn is needed, open an issue) | ☐ |

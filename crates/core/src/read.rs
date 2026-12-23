@@ -29,11 +29,14 @@ pub struct ReadOptions {
     pub skip_errors: bool,
     /// Read speed in x; `None` = drive maximum.
     pub speed_x: Option<f64>,
+    /// Never treat unreadable blocks at the end of a CD range as TAO run-out (verify: every block
+    /// in the range belongs to the image).
+    pub strict_end: bool,
 }
 
 impl Default for ReadOptions {
     fn default() -> Self {
-        Self { retries: 3, skip_errors: false, speed_x: None }
+        Self { retries: 3, skip_errors: false, speed_x: None, strict_end: false }
     }
 }
 
@@ -111,7 +114,15 @@ impl<T: ScsiTransport> Drive<T> {
         let kbps = |x: Option<f64>| x.map(|x| (x * one).round() as u32).unwrap_or(0xFFFF);
         let (r, w) = (kbps(read_x), kbps(write_x));
         if family(profile) != Family::Cd {
-            let end = self.read_capacity().map(|c| c.last_lba).unwrap_or(0);
+            // The speed applies up to End LBA. READ CAPACITY covers only what is recorded (0 on a
+            // blank write-once disc), so also count the free space of the invisible track.
+            let recorded = self.read_capacity().map(|c| c.last_lba).unwrap_or(0);
+            let free_end = self
+                .read_track_info(crate::cdb::TrackAddr::Track(crate::cdb::INVISIBLE_TRACK))
+                .ok()
+                .and_then(|t| t.next_writable.map(|n| n.saturating_add(t.free_blocks).saturating_sub(1)))
+                .unwrap_or(0);
+            let end = recorded.max(free_end);
             let restore = read_x.is_none() && write_x.is_none();
             let mx = |v: u32| if v == 0xFFFF { 0x7FFF_FFFF / 1000 } else { v };
             let d = cdb::performance_descriptor(restore, false, end, mx(r), mx(w));
@@ -219,7 +230,7 @@ impl<T: ScsiTransport> Drive<T> {
                         }
                         let e = last_err.unwrap();
                         // TAO data tracks end in 2 unreadable run-out blocks.
-                        if family(profile) == Family::Cd && end - l <= 2 {
+                        if !opts.strict_end && family(profile) == Family::Cd && end - l <= 2 {
                             ctx.warn(format!("LBA {l}..{end} unreadable at track end, treated as run-out"));
                             rep.trimmed = end - l;
                             end = l;
@@ -281,7 +292,7 @@ impl<T: ScsiTransport> Drive<T> {
         let mut h = Hasher::default();
         let mut want = vec![0u8; MAX_READ_BLOCKS * BLOCK];
         let mut left = bytes;
-        let opts = ReadOptions { skip_errors: false, ..Default::default() };
+        let opts = ReadOptions { skip_errors: false, strict_end: true, ..Default::default() };
         self.read_range(profile, start, start + blocks, &opts, ctx, |lba, got| {
             let w = &mut want[..got.len()];
             let n = (left.min(got.len() as u64)) as usize;
@@ -295,6 +306,9 @@ impl<T: ScsiTransport> Drive<T> {
             h.update(&got[..n]);
             Ok(())
         })?;
+        if left != 0 {
+            return Err(MmcError::Invalid(format!("verify read {} bytes less than the image", left)));
+        }
         Ok(h.finish())
     }
 }
@@ -481,5 +495,28 @@ mod tests {
         let ctx = Ctx::default();
         ctx.cancel.cancel();
         assert!(matches!(d.read_to_image(&mut Vec::new(), &ReadOptions::default(), &ctx), Err(MmcError::Cancelled)));
+    }
+
+    #[test]
+    fn verify_fails_on_unreadable_cd_tail() {
+        // Read-back must not treat the image's last blocks as TAO run-out and pass.
+        let mut d = drive(SimDisc::cd_rom());
+        let mut img = vec![0u8; 10 * BLOCK];
+        d.read_blocks(19_990, 10, &mut img).unwrap();
+        d.verify(&mut &img[..], 19_990, img.len() as u64, &Ctx::default()).unwrap();
+        d.transport_mut().disc.as_mut().unwrap().bad.insert(19_999, 255);
+        let e = d.verify(&mut &img[..], 19_990, img.len() as u64, &Ctx::default()).unwrap_err();
+        assert!(matches!(e, MmcError::At { lba: 19_999, .. }), "{e}");
+    }
+
+    #[test]
+    fn write_speed_covers_blank_disc() {
+        // A blank write-once disc has no recorded capacity; End LBA must reach the free space's end.
+        let mut d = drive(SimDisc::dvd_plus_r());
+        d.set_speed(0x1B, None, Some(4.0)).unwrap();
+        let c = d.transport().history.iter().rposition(|c| c[0] == crate::cdb::op::SET_STREAMING);
+        assert!(c.is_some());
+        let free = d.read_track_info(crate::cdb::TrackAddr::Track(crate::cdb::INVISIBLE_TRACK)).unwrap().free_blocks;
+        assert_eq!(d.transport().last_streaming_end, Some(free - 1));
     }
 }

@@ -345,7 +345,12 @@ where
         Cmd::Lock { drive } => Ok(open(p, &resolve(p, drive)?)?.lock(true)?),
         Cmd::Unlock { drive } => Ok(open(p, &resolve(p, drive)?)?.lock(false)?),
         Cmd::Read { drive, out: path, speed, retries, skip_errors } => {
-            let o = burno_core::read::ReadOptions { retries: *retries, skip_errors: *skip_errors, speed_x: *speed };
+            let o = burno_core::read::ReadOptions {
+                retries: *retries,
+                skip_errors: *skip_errors,
+                speed_x: *speed,
+                strict_end: false,
+            };
             ops::read(open(p, &resolve(p, drive)?)?, path, o, out)
         }
         Cmd::Rip { drive, dir, format, offset, tracks, no_c2, retries, no_accuraterip, speed } => {

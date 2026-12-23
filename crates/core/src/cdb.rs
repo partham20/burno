@@ -214,7 +214,8 @@ pub fn set_streaming(len: u16) -> [u8; 12] {
 /// Performance descriptor for SET STREAMING. Sizes in kB per `ms` (1000 → kB/s).
 pub fn performance_descriptor(restore: bool, exact: bool, end_lba: u32, read_kbps: u32, write_kbps: u32) -> [u8; 28] {
     let mut d = [0u8; 28];
-    d[0] = ((exact as u8) << 1) | restore as u8;
+    // Byte 0: RDD (restore drive defaults) bit 2, Exact bit 1, RA bit 0.
+    d[0] = ((restore as u8) << 2) | ((exact as u8) << 1);
     d[8..12].copy_from_slice(&end_lba.to_be_bytes());
     d[12..16].copy_from_slice(&read_kbps.to_be_bytes());
     d[16..20].copy_from_slice(&1000u32.to_be_bytes());
@@ -325,5 +326,13 @@ mod tests {
         assert_eq!(request_sense(18), [0x03, 0, 0, 0, 18, 0]);
         assert_eq!(inquiry(96), [0x12, 0, 0, 0, 96, 0]);
         assert_eq!(get_configuration(Rt::One, 0x002D, 0x1234), [0x46, 2, 0x00, 0x2D, 0, 0, 0, 0x12, 0x34, 0]);
+    }
+
+    #[test]
+    fn performance_descriptor_flags() {
+        // Byte 0: RDD bit 2, Exact bit 1, RA (random access) bit 0 must stay clear.
+        assert_eq!(performance_descriptor(true, false, 0, 0, 0)[0], 0b100);
+        assert_eq!(performance_descriptor(false, true, 0, 0, 0)[0], 0b010);
+        assert_eq!(performance_descriptor(false, false, 0x1234, 0, 0)[8..12], 0x1234u32.to_be_bytes());
     }
 }

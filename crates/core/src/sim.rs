@@ -574,6 +574,8 @@ pub struct SimDrive {
     pub max_xfer: usize,
     /// Last speeds requested by SET CD SPEED / SET STREAMING (kB/s, FFFFh = max).
     pub read_kbps: u32,
+    /// End LBA of the last SET STREAMING performance descriptor.
+    pub last_streaming_end: Option<u32>,
     pub write_kbps: u32,
     /// Write Parameters page 05h as last set by MODE SELECT.
     pub wparams: WriteParams,
@@ -681,6 +683,7 @@ impl SimDrive {
             align: 1,
             max_xfer: 64 * 1024,
             read_kbps: 0xFFFF,
+            last_streaming_end: None,
             write_kbps: 0xFFFF,
             wparams: WriteParams::new(),
             pending: 0,
@@ -1129,7 +1132,9 @@ impl SimDrive {
                 if cdb[8] != 0 || p.len() < 28 {
                     return illegal(0x24, 0x00);
                 }
-                if p[0] & 1 != 0 {
+                self.last_streaming_end = Some(be32(p, 8));
+                // Byte 0 bit 2 = RDD (restore drive defaults).
+                if p[0] & 0x04 != 0 {
                     self.read_kbps = 0xFFFF;
                     self.write_kbps = 0xFFFF;
                 } else {

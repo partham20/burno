@@ -224,6 +224,9 @@ impl<T: ScsiTransport> Drive<T> {
             let t = self.read_track_info(TrackAddr::Track(cdb::INVISIBLE_TRACK))?;
             let nwa =
                 t.next_writable.ok_or_else(|| MmcError::Invalid("no writable track (disc full or closed)".into()))?;
+            // CD SAO on a blank disc starts at LBA 0. A drive left in SAO mode by an earlier burn
+            // may report the NWA as −150 (the pregap) before page 05h is set.
+            let nwa = if flow == Flow::CdSao { 0 } else { nwa };
             (nwa, t.free_blocks, t.track)
         };
         let write_blocks = if flow == Flow::DvdMinusDao { blocks.div_ceil(unit) * unit } else { blocks };
@@ -345,7 +348,12 @@ impl<T: ScsiTransport> Drive<T> {
             ctx.warn(format!("could not lock the drive for exclusive access: {e}"));
             false
         });
+        // Keep the tray shut while writing: the eject button would ruin a write-once disc.
+        if let Err(e) = self.lock(true) {
+            ctx.warn(format!("could not lock the tray: {e}"));
+        }
         let r = self.burn_locked(&plan, src, opts, ctx);
+        let _ = self.lock(false);
         if excl {
             let _ = self.transport_mut().exclusive(false);
         }
@@ -871,5 +879,17 @@ mod tests {
         assert!(e.to_string().contains("SAO"), "{e}");
         assert!(check_fit(100 + OVERBURN_MAX + 1, 100, Flow::CdSao, &o).is_err());
         assert!(check_fit(10, 5, Flow::DvdPlus, &o).is_err());
+    }
+
+    #[test]
+    fn tray_locked_while_writing() {
+        let mut d = drive(SimDisc::dvd_plus_r());
+        d.burn(&image(100, 0), &BurnOptions::default(), &Ctx::default()).unwrap();
+        let h = &d.transport().history;
+        let first_write = h.iter().position(|c| c[0] == op::WRITE_10 || c[0] == op::WRITE_12).unwrap();
+        let lock = h.iter().position(|c| c[0] == op::PREVENT_ALLOW && c[4] == 1).unwrap();
+        let unlock = h.iter().rposition(|c| c[0] == op::PREVENT_ALLOW && c[4] == 0).unwrap();
+        assert!(lock < first_write && unlock > first_write);
+        assert_eq!(h.iter().rposition(|c| c[0] == op::PREVENT_ALLOW), Some(unlock), "last tray command unlocks");
     }
 }
