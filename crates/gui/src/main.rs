@@ -124,6 +124,10 @@ fn quick(app: State<'_, App>, cmd: String, drive: Option<String>) -> R<String> {
     if !matches!(cmd.as_str(), "media" | "info" | "eject" | "load" | "lock" | "unlock" | "drives") {
         return Err(format!("{cmd} runs in the queue"));
     }
+    // Opening the tray or unlocking it mid-burn would ruin a write-once disc.
+    if matches!(cmd.as_str(), "eject" | "load" | "unlock") && app.queue.busy() {
+        return Err(format!("a task is running; {cmd} is available when it finishes or is cancelled"));
+    }
     let mut a = vec![cmd.as_str()];
     if let Some(d) = drive.as_deref() {
         a.push(d);

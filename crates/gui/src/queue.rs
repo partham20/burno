@@ -186,6 +186,11 @@ impl Queue {
         self.inner.0.lock().unwrap().tasks.retain(|t| matches!(t.state, State::Queued | State::Running));
     }
 
+    /// A task is running (it may be writing a disc).
+    pub fn busy(&self) -> bool {
+        self.inner.0.lock().unwrap().running.is_some()
+    }
+
     /// Wait until no task is queued or running (tests and shutdown).
     pub fn wait_idle(&self) {
         let (m, cv) = &*self.inner;

@@ -186,8 +186,9 @@ impl CdLayout {
         cue.entries.push(e(t[0].ctl(), 0, 0, leadin_form, -(PREGAP as i32)));
         if let Some(m) = &self.mcn {
             check_mcn(m)?;
+            // Catalog number entries come first, before the lead-in entry (as cdrecord and cdrdao send them).
             for c in CueSheet::mcn_entries(t[0].ctl(), m) {
-                cue.codes.push((1, c));
+                cue.codes.push((0, c));
             }
         }
         let mut plans = Vec::new();
@@ -314,16 +315,21 @@ impl<T: ScsiTransport> Drive<T> {
         let inv = self.read_track_info(TrackAddr::Track(cdb::INVISIBLE_TRACK))?;
         let nwa =
             inv.next_writable.ok_or_else(|| MmcError::Invalid("no writable track (disc full or closed)".into()))?;
+        // SAO always starts a blank disc at LBA 0; a drive still in SAO mode from an earlier burn
+        // may report the NWA as −150 (the pregap), which must not shift the plan.
+        let nwa = if tao { nwa } else { 0 };
         let first = inv.track.min(99) as u8;
         let (_, mut tracks) = layout.cue_sheet(first)?;
         let cd_text = layout.cd_text.as_ref().is_some_and(|c| !c.is_empty());
         let lead_out = if tao {
-            // TAO: each track starts at the drive's NWA; pregaps are written as track data.
+            // TAO: the drive writes each track's 2-second pregap itself and the NWA is the track's
+            // first block, so the host writes no pregap. Audio pregap content from the source is
+            // kept as the start of the track (nothing lost); a data track's pregap is dropped so its
+            // file system stays at the track start.
             let mut cur = nwa as i32;
-            for t in &mut tracks {
-                let pg = (t.start - t.pregap_start) as u32;
+            for (t, src) in tracks.iter_mut().zip(&layout.tracks) {
                 t.pregap_start = cur;
-                t.start = cur + pg as i32;
+                t.start = cur + tao_source_pregap(src) as i32;
                 cur = t.start + t.length as i32;
             }
             cur
@@ -353,6 +359,15 @@ impl<T: ScsiTransport> Drive<T> {
                 ctx.warn(format!("track {} is shorter than 4 seconds (Red Book minimum)", p.number));
             }
         }
+        if plan.tao {
+            let custom_gap = layout.tracks.iter().enumerate().any(|(i, t)| {
+                let default = if i == 0 { t.pregap <= PREGAP } else { t.pregap == 0 || t.pregap == PREGAP };
+                !default || (t.kind != TrackKind::Audio && t.pregap_in_source > 0)
+            });
+            if custom_gap {
+                ctx.warn("Track-At-Once: the drive writes a 2-second gap before each track; gap settings and data-track pregap content are ignored (use Session-At-Once on a blank disc to keep them)");
+            }
+        }
         if plan.tao && layout.cd_text.as_ref().is_some_and(|c| !c.is_empty()) {
             ctx.warn("CD-Text is only written in Session-At-Once; this burn uses Track-At-Once and leaves it out");
         }
@@ -373,7 +388,12 @@ impl<T: ScsiTransport> Drive<T> {
             ));
         }
         let excl = self.transport_mut().exclusive(true).unwrap_or(false);
+        // Keep the tray shut while writing: the eject button would ruin a write-once disc.
+        if let Err(e) = self.lock(true) {
+            ctx.warn(format!("could not lock the tray: {e}"));
+        }
         let r = if plan.tao { self.cd_tao(layout, &plan, opts, ctx) } else { self.cd_sao(layout, &plan, opts, ctx) };
+        let _ = self.lock(false);
         if excl {
             let _ = self.transport_mut().exclusive(false);
         }
@@ -462,7 +482,7 @@ impl<T: ScsiTransport> Drive<T> {
             self.write_run(li, 96, &mut std::io::Cursor::new(data), blocks, ctx, &mut Progress { done: 0, total: 0 })?;
         }
         for (t, p) in layout.tracks.iter().zip(&plan.tracks) {
-            self.write_track(t, p, ctx, &mut prog)?;
+            self.write_track(t, p, false, ctx, &mut prog)?;
         }
         ctx.stage(Stage::Closing);
         self.sync_cache(ctx)
@@ -495,7 +515,7 @@ impl<T: ScsiTransport> Drive<T> {
             let nwa = inv.next_writable.ok_or_else(|| MmcError::Invalid("no writable track".into()))?;
             let off = nwa as i32 - p.pregap_start;
             let p = CdTrackPlan { pregap_start: p.pregap_start + off, start: p.start + off, ..p.clone() };
-            self.write_track(t, &p, ctx, &mut prog)?;
+            self.write_track(t, &p, true, ctx, &mut prog)?;
             self.sync_cache(ctx)?;
             if !opts.test {
                 self.close_cmd(close::TRACK, inv.track, ctx)?;
@@ -510,16 +530,31 @@ impl<T: ScsiTransport> Drive<T> {
     }
 
     /// Pregap zeros, source blocks, postgap zeros — all in the track's block size.
-    fn write_track(&mut self, t: &CdTrack, p: &CdTrackPlan, ctx: &Ctx, prog: &mut Progress) -> Result<(), MmcError> {
+    /// TAO (`tao`): no pregap zeros (the drive writes the pregap); source pregap blocks are written
+    /// only as far as the plan placed them before index 1 (see [`tao_source_pregap`]).
+    fn write_track(
+        &mut self,
+        t: &CdTrack,
+        p: &CdTrackPlan,
+        tao: bool,
+        ctx: &Ctx,
+        prog: &mut Progress,
+    ) -> Result<(), MmcError> {
         let bs = t.kind.block();
-        let zero_pre = (p.start - p.pregap_start) as u32 - t.pregap_in_source;
+        let before = (p.start - p.pregap_start) as u32;
+        let src_pre = t.pregap_in_source.min(t.source_blocks());
+        let (zero_pre, skip) = if tao { (0, src_pre.saturating_sub(before)) } else { (before - src_pre, 0) };
         let mut lba = p.pregap_start;
         if zero_pre > 0 {
             self.write_run(lba, bs, &mut std::io::repeat(0), zero_pre, ctx, prog)?;
             lba += zero_pre as i32;
         }
-        let n = t.source_blocks();
-        let mut src = PadReader { inner: t.source.open()?, left: n as u64 * bs as u64 };
+        let mut inner = t.source.open()?;
+        if skip > 0 {
+            std::io::copy(&mut (&mut inner).take(skip as u64 * bs as u64), &mut std::io::sink())?;
+        }
+        let n = t.source_blocks() - skip;
+        let mut src = PadReader { inner, left: n as u64 * bs as u64 };
         self.write_run(lba, bs, &mut src, n, ctx, prog)?;
         lba += n as i32;
         if t.postgap > 0 {
@@ -598,10 +633,21 @@ impl Read for PadReader {
     }
 }
 
+/// Source pregap blocks a TAO burn writes before index 1: audio keeps them (they become the start
+/// of the track), data tracks drop them.
+fn tao_source_pregap(t: &CdTrack) -> u32 {
+    if t.kind == TrackKind::Audio {
+        t.pregap_in_source.min(t.source_blocks())
+    } else {
+        0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::burn::MemSource;
+    use crate::bytes::be32;
     use std::sync::Arc;
 
     use crate::mock::MockSpec;
@@ -722,8 +768,10 @@ mod tests {
         assert_eq!(back.tracks().len(), 3);
         assert_eq!(back.form_at(-1), form::CDDA);
         assert_eq!(back.form_at(1000), form::MODE1);
-        // MCN right after lead-in, ISRC before track 1's index 0.
+        // MCN first (two entries), then the lead-in, then ISRC before track 1's index 0.
+        assert_eq!(enc[0] & 0x0F, 2);
         assert_eq!(enc[8] & 0x0F, 2);
+        assert_eq!((enc[16] & 0x0F, enc[17]), (1, 0));
         assert_eq!(enc[24] & 0x0F, 3);
         assert_eq!(enc[25], 1);
         assert!(CdLayout { tracks: vec![], ..Default::default() }.cue_sheet(1).is_err());
@@ -734,5 +782,49 @@ mod tests {
         assert!(check_isrc("USABC2600001").is_ok());
         assert!(check_isrc("usabc2600001").is_err());
         assert!(check_mcn("123").is_err());
+    }
+
+    #[test]
+    fn tao_data_track_starts_at_track_start() {
+        // In TAO the drive writes the pregap; the data (and its file system) must begin at the
+        // track start the TOC reports, not 150 blocks later.
+        let mut d = drive(SimDisc::cd_r());
+        let mut data = vec![0xEEu8; 2048 * 2]; // pregap content in the source (dropped in TAO)
+        data.extend(vec![0x01u8; 2048 * 60]);
+        let mut t = CdTrack::new(TrackKind::Mode1, Box::new(MemSource(Arc::new(data))));
+        t.pregap = 150;
+        t.pregap_in_source = 2;
+        let layout = CdLayout { tracks: vec![t], ..Default::default() };
+        let opts = BurnOptions { incremental: true, ..Default::default() };
+        let r = d.burn_cd(&layout, &opts, &Ctx::default()).unwrap();
+        assert!(r.plan.tao);
+        let start = d.read_toc().unwrap().tracks().next().unwrap().lba;
+        assert_eq!(r.plan.tracks[0].start as u32, start);
+        let mut buf = vec![0u8; 2048];
+        d.read_blocks(start, 1, &mut buf).unwrap();
+        assert!(buf.iter().all(|&b| b == 0x01), "first block at the track start is the first data block");
+        assert_eq!(r.verified.len(), 1);
+        // No zero pregap blocks were written by the host.
+        let first = d.transport().history.iter().find(|c| c[0] == crate::cdb::op::WRITE_10).unwrap();
+        assert_eq!(be32(first, 2), start);
+    }
+
+    #[test]
+    fn tao_audio_keeps_source_pregap_and_no_zero_gap() {
+        let mut d = drive(SimDisc::cd_r());
+        let mut t1 = CdTrack::new(TrackKind::Audio, audio(300, 3));
+        t1.pregap_in_source = 10;
+        let mut t2 = CdTrack::new(TrackKind::Audio, audio(300, 5));
+        t2.pregap = 150;
+        let layout = CdLayout { tracks: vec![t1, t2], ..Default::default() };
+        let opts = BurnOptions { incremental: true, ..Default::default() };
+        let r = d.burn_cd(&layout, &opts, &Ctx::default()).unwrap();
+        let p = &r.plan.tracks;
+        assert_eq!(p[0].start - p[0].pregap_start, 10);
+        assert_eq!(p[1].start, p[1].pregap_start);
+        // Track 2's first block on disc is its first source sample block, not silence.
+        let want: Vec<u8> = (0..2352).map(|i| (i as u8).wrapping_mul(5)).collect();
+        let disc = d.transport().disc.as_ref().unwrap();
+        assert_eq!(disc.raw.get(&(p[1].start as u32)), Some(&want));
     }
 }
