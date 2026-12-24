@@ -4,7 +4,7 @@ members = ["crates/core", "crates/image", "crates/fs",
     "crates/audio", "crates/platform-win", "crates/platform-linux", "crates/platform-mac", "crates/cli", "crates/gui"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.0.2"
 edition = "2021"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/partham20/burno"

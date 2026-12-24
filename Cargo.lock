@@ -383,7 +383,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "burno-audio"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "burno-core",
  "burno-image",
@@ -395,7 +395,7 @@ dependencies = [
 
 [[package]]
 name = "burno-cli"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "burno-audio",
  "burno-core",
@@ -412,7 +412,7 @@ dependencies = [
 
 [[package]]
 name = "burno-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "log",
  "md-5",
@@ -421,7 +421,7 @@ dependencies = [
 
 [[package]]
 name = "burno-fs"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "burno-core",
  "log",
@@ -429,7 +429,7 @@ dependencies = [
 
 [[package]]
 name = "burno-gui"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "burno-cli",
  "burno-core",
@@ -445,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "burno-image"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "burno-core",
  "log",
@@ -453,7 +453,7 @@ dependencies = [
 
 [[package]]
 name = "burno-platform-linux"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "burno-core",
  "libc",
@@ -461,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "burno-platform-mac"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "burno-core",
  "cc",
@@ -469,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "burno-platform-win"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "burno-core",
  "windows-sys 0.59.0",
