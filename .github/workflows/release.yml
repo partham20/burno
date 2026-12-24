@@ -93,5 +93,11 @@ jobs:
         run: |
           files=(dist/*.exe dist/*.zip dist/SHA256SUMS)
           [ -f dist/latest.json ] && files+=(dist/latest.json dist/*.sig)
-          gh release create "$GITHUB_REF_NAME" --title "BurnO $GITHUB_REF_NAME" \
-            --notes "Built by CI. Real-drive checks: docs/hw-checklist.md." "${files[@]}"
+          # A release published on the website first (which also creates the tag) keeps its
+          # title and notes; CI only adds the files to it.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" --title "BurnO $GITHUB_REF_NAME" \
+              --notes "Built by CI. Real-drive checks: docs/hw-checklist.md." "${files[@]}"
+          fi
